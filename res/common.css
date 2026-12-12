@@ -726,7 +726,10 @@ tr,th,td{
     border-radius: var(--radius-sm);
     cursor: pointer;
     font-size: 12px;
-    word-break: break-all;
+    /* 单行展示，超出面板宽度时在末尾省略，不做字符数截断 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     border: 1px solid var(--color-border-light);
     background-color: var(--color-surface);
     transition: all 0.15s ease;

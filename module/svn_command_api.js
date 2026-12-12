@@ -31,11 +31,13 @@ const MyFile = require('../util/my_file');
  */
 class SvnCommandApi{
     constructor(repo_url, user, password, os_type, cache_root_dir = null) {
-        // 如果repo_url指定svn版本则拆解为url和版本号
-        var idx = repo_url.indexOf('@');
-        if(idx !== -1){
-            this.repo_url = repo_url.substring(0, idx);
-            this.svn_version = `@${repo_url.substring(idx + 1)}`;
+        // 如果repo_url指定svn版本则拆解为url和版本号。
+        // 只有末尾的 @数字 才是版本号；svn+ssh://user@host:port/... 中的 @ 属于用户名，
+        // 不能按第一个 @ 截断，否则 repo_url 会被截成 "svn+ssh://user"。
+        var ver_match = String(repo_url).match(/^(.*)@(\d+)$/);
+        if(ver_match){
+            this.repo_url = ver_match[1];
+            this.svn_version = `@${ver_match[2]}`;
         }else{
             this.repo_url = repo_url;
             this.svn_version = null;
@@ -535,7 +537,7 @@ class SvnCommandApi{
         // 计算仓库根（Repo Root）：/svn/ 后第一级目录为仓库根，与项目根（Project Root）不同
         // 见类注释"两个根的概念"
         var idx = repo_url.indexOf('/svn/');
-        var base_and_path = repo_url.substring(idx + 5).split('@')[0].split('/');
+        var base_and_path = repo_url.substring(idx + 5).replace(/@\d+$/, '').split('/');
         res_obj.base = base_and_path[0];   // base_and_path第一个目录
         res_obj.path = '/' + base_and_path.slice(1).join('/');  // base_and_path剩余部分
 
@@ -597,7 +599,7 @@ class SvnCommandApi{
         var scheme_match = repos_root.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/]+)/);
         this.server_root = scheme_match ? scheme_match[1] : '';
         // 与 /svn/ 分支一致：base 取仓库根最后一段，path 为仓库根之后的完整剩余路径
-        var after = cur_url.substring(repos_root.length).split('@')[0].replace(/^\/+/, '');
+        var after = cur_url.substring(repos_root.length).replace(/@\d+$/, '').replace(/^\/+/, '');
         var segs = after.split('/');
         res_obj.base = repos_root.split('/').pop() || '';
         res_obj.path = '/' + (after || '');

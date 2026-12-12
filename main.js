@@ -494,10 +494,10 @@ async function RefreshRepoTree(repo_url=null, init_flag=false, force=false){
         g_sys_params.cur_repo_viewer = new RepoViewer(viewer_repo_url, cred.user,
             cred.password, os_type, g_sys_params.repo_cache_dir);
     }
-    // 如果repo_url包含版本号，需要去除，只有@符号后面没有/时才是版本号分隔符
-    if (repo_url && repo_url.indexOf('@') > 0 && repo_url.indexOf('/', repo_url.indexOf('@')) === -1) {
-        // 如果包含版本需要去除，版本号已经初始化在了api对象中，无需此处传入
-        repo_url = repo_url.substring(0, repo_url.indexOf('@'));
+    // 如果repo_url末尾包含@数字版本号，需要去除；只匹配末尾，避免误伤
+    // svn+ssh://user@host/... 以及 git@host:repo.git 这类地址中的 @
+    if (repo_url) {
+        repo_url = repo_url.replace(/@\d+$/, '');
     }
     let repo_tree = await g_sys_params.cur_repo_viewer.Api().GetRepoTree(repo_url, force);
     CallWeb('show-repo-tree', {url: repo_tree.url, tree: repo_tree});

@@ -257,7 +257,8 @@ function UpdateRepoUrl(repo_url){
         // gv_repo_url为不包含版本号的svn路径,需要注意git路径中可能包含@符号
         // 如果链接末尾包含@数字，则需要去掉@符号后的部分
         if (/@\d+$/.test(repo_url)) {
-            gv.gv_repo_url = repo_url.split('@')[0];
+            // 只去掉末尾的版本号，不能用 split('@')，否则 svn+ssh://user@host/... 会被截成 svn+ssh://user
+            gv.gv_repo_url = repo_url.replace(/@\d+$/, '');
         } else {
             gv.gv_repo_url = repo_url;
         }
@@ -1102,11 +1103,8 @@ function ShowRecentRepos(repo_list){
     var html = '';
     for (var i = 0; i < repo_list.length; i++) {
         var url = repo_list[i];
-        // 直接展示完整路径
+        // 展示完整路径，超出宽度时由 CSS 在末尾省略（title 提供完整路径）
         var display = url.replace(/\/$/,'');
-        if (display.length > 60) {
-            display = '...' + display.slice(-57);
-        }
         html += `<div class='recent-repos-item' title="${url}" url="${url}">${display}</div>`;
     }
     $('#recent-repos-list').html(html);
