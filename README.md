@@ -1,30 +1,84 @@
-# repo-viewer
+<div align="center">
+
+<img src="res/img/repo-viewer.png" alt="RepoViewer" width="96" height="96" />
+
+# RepoViewer
+
+**开源免费的 SVN / Git 源码仓库浏览工具**
+
+像文件管理器一样浏览代码、提交历史与文件差异。
+
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Version](https://img.shields.io/badge/version-0.6.4-green.svg)](https://github.com/xunxun10/repo-viewer/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-9cf.svg)](#下载与安装)
+
+</div>
+
+<p align="center">
+  <img src="res/img/demo.jpg" alt="RepoViewer 界面预览" width="880" />
+</p>
 
 ## 简介
 
-repo-viewer是一款开源免费的源代码仓库浏览软件,与同类型软件相比,支持多平台的桌面系统，如UOS ARM等，提供SVN、GIT等常用源代码仓库的浏览操作，比如文件、提交日志、属性查看等。[ Repo-viewer is an open-source and free code repository viewer. Compared with similar software, it supports a variety of desktop systems, including UOS ARM. It provides browsing operations for commonly used code repositories such as SVN and GIT, including file viewing, commit log viewing, and property viewing. ]
+RepoViewer 是一款基于 Electron 的桌面端源码仓库浏览软件，支持 SVN 与 Git，支持 Windows x64 和 Linux ARM64（如 UOS ARM）。软件会将仓库克隆 / 检出到本地缓存，并提供目录树、文件查看、提交日志、差异对比、分支比较、跨仓库搜索等功能，遵循 MIT 开源协议。
 
-软件基于electron开发，遵循MIT开源协议。
+## 功能
 
+- 支持 SVN / Git，兼容 `ssh://`、`svn+ssh://`、`http(s)://` 及带端口地址
+- 仓库自动克隆 / 检出到本地缓存，后续浏览与搜索更快
+- 提交历史、文件差异（按行 / 单词 / 字母）及分支比较
+- 跨仓库文件搜索、SVN 属性、Git 子模块识别
+- 按主机加密保存账号密码，记录最近访问仓库
+- 支持外部编辑器与 BASH 快捷打开
+
+## 下载与安装
+
+前往 [Releases](https://github.com/xunxun10/repo-viewer/releases) 下载：
+
+| 平台 | 文件 |
+| --- | --- |
+| Windows x64 | `repo-viewer-win32-x64-*.zip` |
+| Linux ARM64 | `repo-viewer-linux-arm64-*.zip` |
+
+推荐使用绿色版压缩包，解压即用。
+
+> 使用安装程序时，360 安全卫士可能提示“有程序试图修改应用关键程序及 DLL”，实际修改的均为本软件自身文件，忽略即可。
 
 ## 使用
 
+1. 在顶部地址栏输入仓库地址，点击 **访问**：
+   - Git：`git@github.com:xunxun10/repo-viewer.git`
+   - Git（SSH + 端口）：`ssh://git@example.com:2222/group/repo.git`
+   - SVN：`http://svn.example.com/svn/project/trunk`
+2. 左侧目录树选择目录或文件，查看内容、提交日志与属性。
+3. 选中提交可查看变更文件，双击文件查看差异。
+4. 需要认证时，通过菜单 **Data → set password** 按主机绑定账号密码。
 
+首次访问会将仓库克隆 / 检出到本地缓存，之后复用缓存；缓存目录可通过 **Data → open local data dir** 查看。
 
-## 安装说明
-
-推荐直接使用绿色版程序压缩包，解压即用。当使用安装程序进行安装时会被360安全卫士误告警 “有程序试图修改应用关键程序及DLL”，告警的提示中可见修改的都是本软件自己的库及文件，忽略即可。
-
+遇到问题可查看日志：`%APPDATA%\repo-viewer\repo-viewer.local\logs\`。
 
 ## 编译
+
+```bash
+npm install
+npm start          # 开发模式
+npm run dist       # 构建 Windows x64
+npm run dist-full  # 构建 Windows 安装包
+npm run arm        # 构建 Linux ARM64
 ```
-npm run dist
-```
+
+也可使用 `dev.sh`：`./dev.sh help` 查看全部命令，`./dev.sh pack` 打包发布。
 
 ## 鸣谢
 
-- electron
-- sqlite3
-- jquery
+- [Electron](https://www.electronjs.org/)
+- [SQLite](https://www.sqlite.org/)
+- [jQuery](https://jquery.com/)
+- [diff2html](https://github.com/rtfpessoa/diff2html)
 
-除以上外，还有很多其他优秀的开源社区产品一并感谢，参见 lib 及 package.json 的引用信息
+更多依赖参见 `lib` 目录及 `package.json`。
+
+## 许可证
+
+[MIT License](./LICENSE)
