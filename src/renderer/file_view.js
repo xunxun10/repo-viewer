@@ -86,6 +86,20 @@ function renderFiles(files) {
                     CallSys('get-repo-properties', _GetSelPath());
                 }, 300);
             }},
+            openglobaleditor: { name: "open with global editor", separator_before: true, callback: function(key, opt){
+                setTimeout(function(){
+                    CallSys('open-repo-file-with-global-editor', _GetSelPath());
+                }, 300);
+            }},
+            openbash: { name: "open bash", visible: function(){
+                // 仅本地缓存的仓库（Git）才有可进入的本地目录
+                return !!(gv.gv_local_cached && gv.gv_bash_available);
+            }, callback: function(key, opt){
+                setTimeout(function(){
+                    // 传入文件路径，由后台进入其所在目录后打开 bash
+                    CallSys('open-repo-bash', _GetSelPath());
+                }, 300);
+            }},
         };
         // 仅在本地缓存状态下增加open folder菜单
         if (gv.gv_local_cached){

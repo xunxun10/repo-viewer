@@ -133,7 +133,7 @@ function RenderBranchCompareList(v){
             ? item.baseUrl + ' ↔ ' + item.targetUrl
             : (item.baseUrl || item.targetUrl || item.path);
         html += `<div class='log-file-item bc-file-item' data-base="${item.baseUrl || ''}" data-target="${item.targetUrl || ''}" title="${title}">
-            <span class='log-file-action'>${item.status}</span>
+            <span class='log-file-action log-action-${String(item.status || '').toLowerCase()}'>${item.status}</span>
             <span class='log-prop-action'></span>
             <span class='bc-file-path'>${item.path}</span>
         </div>`;

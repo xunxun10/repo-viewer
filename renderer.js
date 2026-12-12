@@ -14,6 +14,7 @@ gv = {
     gv_log_data: null,  // 当前选中节点的提交日志
     gv_selected_log_version: null,  // 当前选中的提交日志版本起始号[begin, end]
     gv_local_cached:false,  // 是否本地缓存仓库数据
+    gv_bash_available:false,  // 是否存在可用的 bash / Git Bash
     show_files:[],  // 显示的文件列表
     gv_refresh_node_pending:false,  // 是否正在执行树节点刷新（用于刷新完成后显示提示）
 }
@@ -51,6 +52,21 @@ if(typeof window.electronAPI != 'undefined'){
             "open-settings-panel":function(v){
                 // 打开编辑界面
                 OpenSettingsPanel(v);
+            },
+            "diff-settings-init":function(v){
+                // 后台加载已持久化的 diff 设置
+                if(typeof window._diff_saved_settings === 'undefined'){
+                    window._diff_saved_settings = {};
+                }
+                var saved = window._diff_saved_settings;
+                saved.mode = (v && v.mode) || 'line';
+                saved.regex = (v && v.regex) || '';
+                saved.excludeRegex = (v && v.excludeRegex) || '';
+                saved.onlyChanges = !!(v && v.onlyChanges);
+            },
+            "bash-support":function(v){
+                // 后台检测到的 bash / Git Bash 可用状态
+                gv.gv_bash_available = !!(v && v.available);
             },
             "show-saved-repo-list":function(v){
                 // 显示保存的仓库列表
@@ -261,7 +277,7 @@ function UpdateRepoUrl(repo_url){
  * @param {*} pre_content 前一个版本的内容
  * @param {*} cur_content 当前版本的内容
  * @param {*} title 弹框标题
- * @param {*} diff_mode 差异模式，line表示按行对比，word表示按单词对比，char表示按字符对比；不传时优先使用diff设置中保存的模式，默认按字母
+ * @param {*} diff_mode 差异模式，line表示按行对比，word表示按单词对比，char表示按字符对比；不传时优先使用diff设置中保存的模式，默认按行
  */
 function ShowDiff(pre_content, cur_content, title='diff info', diff_mode=null){
     // 如果内容相同则弹框提示
@@ -270,12 +286,12 @@ function ShowDiff(pre_content, cur_content, title='diff info', diff_mode=null){
         return;
     }
 
-    // 会话级保存设置（内存中），每次打开比较界面生效但不写入磁盘
+    // diff 设置保存在后台配置文件中，启动时由后台加载；此处兜底为默认值
     if(typeof window._diff_saved_settings === 'undefined') window._diff_saved_settings = {};
     var _diff_saved_settings = window._diff_saved_settings;
 
-    // 比对模式：显式传入的diff_mode优先，其次使用diff设置中保存的模式，默认按字母
-    var mode = diff_mode || _diff_saved_settings.mode || 'char';
+    // 比对模式：显式传入的diff_mode优先，其次使用diff设置中保存的模式，默认按行
+    var mode = diff_mode || _diff_saved_settings.mode || 'line';
 
     // 使用可滚动的两列布局：左侧行为行号，右侧为内容；整体容器保留 id='diff-info' 以兼容滚动/跳转逻辑
     var display = $("<div id='diff-info' class='diff-view'></div>");
@@ -663,7 +679,7 @@ function ShowDiff(pre_content, cur_content, title='diff info', diff_mode=null){
         var hasSettings = (_diff_saved_settings.regex || '') !== '' ||
                           (_diff_saved_settings.excludeRegex || '') !== '' ||
                           !!_diff_saved_settings.onlyChanges ||
-                          (_diff_saved_settings.mode || '') !== 'char';
+                          (_diff_saved_settings.mode || '') !== 'line';
         var iconSpan = settings_btn.find('span');
         if(hasSettings){
             iconSpan.removeClass('glyphicon-cog').addClass('glyphicon-exclamation-sign');
@@ -824,7 +840,7 @@ function ShowDiff(pre_content, cur_content, title='diff info', diff_mode=null){
             <label><input type='checkbox' id='diff-settings-only-changes' ${savedOnly}> 只显示变更行</label>
         </div>`;
         MyModal.Alert(html, function(){
-            var modeStr = $('input[name="diff-settings-mode"]:checked').val() || 'char';
+            var modeStr = $('input[name="diff-settings-mode"]:checked').val() || 'line';
             var regexStr = $('#diff-settings-regex').val() || '';
             var excludeRegexStr = $('#diff-settings-exclude-regex').val() || '';
             var onlyChanges = $('#diff-settings-only-changes').is(':checked');
@@ -835,11 +851,17 @@ function ShowDiff(pre_content, cur_content, title='diff info', diff_mode=null){
             if(excludeRegexStr){
                 try{ new RegExp(excludeRegexStr); }catch(e){ MyModal.Alert('排除正则表达式无效: ' + e); return; }
             }
-            // 保存设置到会话内存（不写入磁盘）
+            // 保存设置到内存，并持久化到后台配置文件（sys.conf）
             _diff_saved_settings.mode = modeStr;
             _diff_saved_settings.regex = regexStr;
             _diff_saved_settings.excludeRegex = excludeRegexStr;
             _diff_saved_settings.onlyChanges = onlyChanges;
+            CallSys('set-settings', {
+                diff_mode: modeStr,
+                diff_regex: regexStr,
+                diff_exclude_regex: excludeRegexStr,
+                diff_only_changes: onlyChanges ? '1' : '0',
+            });
             // 更新设置图标
             updateSettingsIcon();
             // 按新模式重新计算差异并渲染（行号仍使用未过滤的计数）
@@ -1386,6 +1408,8 @@ $(function(){
     CallSys('get-last-repo-tree');
     CallSys('get-saved-repo-list');
     CallSys('init-accessed-repo-list');
+    CallSys('get-diff-settings');
+    CallSys('check-bash');
 
     InitSize();
     

@@ -81,6 +81,19 @@ function _CreateRepoTreeNode(repo){
                         }
                     }
                 };
+                // 本地缓存仓库（Git）且存在 bash 时，可直接进入该目录打开 bash
+                if (gv.gv_local_cached && gv.gv_bash_available){
+                    items["openbash"] = {
+                        "separator_before": true,
+                        "separator_after": false,
+                        "label": "open bash",
+                        "action": function (obj) {
+                            $('.repo-file.click-node').removeClass('active');
+                            SetSelectNode(node);
+                            CallSys('open-repo-bash', _GetSelPath());
+                        }
+                    };
+                }
                 // 分支比对（Git 与 SVN 均支持），仅位于 branches/分支名 下的节点显示
                 if(_IsBranchSubNode(node)){
                     items["compare-branch"] = {

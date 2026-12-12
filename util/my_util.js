@@ -492,6 +492,20 @@ var MyModal = class {
         content.css('height', height);
         setTimeout(() => {
             // 渲染需要时间，modal_dialog.height()需要延迟计算
+            win_height = $(window).height();
+            win_width = $(window).width();
+            // 弹框高于视口时压缩 modal-body：bootstrap 打开弹框时最外层 .modal 为
+            // overflow-y:auto，弹框超出视口就会出现多余的外层滚动条；同时负的
+            // margin-top 还会把标题栏顶出可视区域。
+            var body_height = parseFloat(height);
+            if(!isNaN(body_height)){
+                // dialog 除 body 以外的高度：标题栏、按钮栏、边框等
+                var chrome_height = modal_dialog.outerHeight() - content.outerHeight();
+                var max_body_height = win_height - 40 - chrome_height;
+                if(body_height > max_body_height){
+                    content.css('height', Math.max(120, max_body_height) + 'px');
+                }
+            }
             var m_top = ( $(window).height() - modal_dialog.height() ) * 2 / 5;
             modal_dialog.css({'margin': m_top + 'px auto'});
             modal_dialog.css({'max-height': win_height - 100 + 'px', 'max-width': win_width - 100 + 'px'});
@@ -678,7 +692,7 @@ var MyUnit = class{
 var MyJQueryUi = class {
 	// 初始化自动补全组件
 	static InitAotoCompleteStyle(height=160){
-		$(".ui-autocomplete").css("max-height", height + "px").css("min-height", "60px").css("overflow-y", "auto").css('z-index', 200).css({'max-width': '1000px','overflow-x': 'hidden'});
+		$(".ui-autocomplete").css("max-height", height + "px").css("min-height", "60px").css("overflow-y", "auto").css('z-index', 200).css({'max-width': 'calc(100vw - 40px)','overflow-x': 'hidden'});
 	}
 
 	/**

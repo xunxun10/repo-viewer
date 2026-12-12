@@ -1,7 +1,11 @@
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, execSync } = require('child_process');
 const { shell } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const MyLog = require('./my_log');
+
+// bash 路径探测结果缓存（'' 表示未找到）
+let _bash_path_cache = undefined;
 
 /**
  * 解析命令行字符串为 [程序名, 参数...]，按空格分割，单/双引号内的空格保留
@@ -77,6 +81,198 @@ class MyOs{
      */
     static OpenDir(dir_path){
         shell.openPath(dir_path);
+    }
+
+    /**
+     * 检测系统中可用的 bash 或 Git Bash 路径
+     * 结果会缓存，未找到时返回空字符串
+     * @returns {string}
+     */
+    static GetBashPath(){
+        if(_bash_path_cache !== undefined){
+            return _bash_path_cache;
+        }
+        _bash_path_cache = MyOs._DetectBashPath();
+        if(_bash_path_cache){
+            MyLog.Info('[bash] found bash: ' + _bash_path_cache);
+        }else{
+            MyLog.Info('[bash] bash not found');
+        }
+        return _bash_path_cache;
+    }
+
+    /**
+     * 探测 bash 路径（Windows 优先 Git Bash，其他平台优先系统 bash）
+     * @returns {string}
+     */
+    static _DetectBashPath(){
+        if(process.platform === 'win32'){
+            var candidates = [
+                path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe'),
+                path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'bin', 'bash.exe'),
+                path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Git', 'bin', 'bash.exe'),
+                path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'bash.exe'),
+            ];
+            for(var i = 0; i < candidates.length; i++){
+                try{
+                    if(candidates[i] && fs.existsSync(candidates[i])){
+                        return candidates[i];
+                    }
+                }catch(e){}
+            }
+            // 通过 PATH 中的 bash.exe 查找
+            try{
+                var bash_out = execSync('where bash.exe', {encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore']});
+                var bash_first = bash_out.split(/\r?\n/).map(function(s){ return s.trim(); }).filter(Boolean)[0];
+                if(bash_first && fs.existsSync(bash_first)){
+                    return bash_first;
+                }
+            }catch(e){}
+            // 通过 git 安装位置推导 Git Bash
+            try{
+                var git_out = execSync('where git.exe', {encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore']});
+                var git_first = git_out.split(/\r?\n/).map(function(s){ return s.trim(); }).filter(Boolean)[0];
+                if(git_first){
+                    var git_bin_dir = path.dirname(git_first);
+                    var derived = [
+                        path.join(git_bin_dir, 'bash.exe'),
+                        path.join(path.dirname(git_bin_dir), 'bin', 'bash.exe'),
+                        path.join(path.dirname(git_bin_dir), 'usr', 'bin', 'bash.exe'),
+                    ];
+                    for(var j = 0; j < derived.length; j++){
+                        if(fs.existsSync(derived[j])){
+                            return derived[j];
+                        }
+                    }
+                }
+            }catch(e){}
+            return '';
+        }
+
+        // macOS / Linux：优先系统 bash
+        var unix_candidates = ['/bin/bash', '/usr/bin/bash', '/usr/local/bin/bash', '/opt/homebrew/bin/bash'];
+        for(var k = 0; k < unix_candidates.length; k++){
+            try{
+                if(fs.existsSync(unix_candidates[k])){
+                    return unix_candidates[k];
+                }
+            }catch(e){}
+        }
+        try{
+            var which_out = execSync('command -v bash', {encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore']}).trim();
+            if(which_out){
+                return which_out;
+            }
+        }catch(e){}
+        return '';
+    }
+
+    /**
+     * 进入指定目录并打开 bash 终端
+     * Windows 使用 Git Bash 打开新控制台；macOS 使用 Terminal/iTerm；Linux 使用常见终端模拟器
+     * @param {string} dir_path 目标目录
+     */
+    static OpenBash(dir_path){
+        var bash_path = MyOs.GetBashPath();
+        if(!bash_path){
+            throw new Error('未找到 bash 或 Git Bash');
+        }
+        var cwd = dir_path || '';
+        try{
+            if(cwd && fs.existsSync(cwd) && !fs.statSync(cwd).isDirectory()){
+                cwd = path.dirname(cwd);
+            }
+        }catch(e){}
+
+        if(process.platform === 'win32'){
+            // 优先使用 Git 自带的 git-bash.exe（mintty 终端），可通过 --cd 直接进入目标目录
+            var git_roots = [
+                path.dirname(path.dirname(bash_path)),
+                path.dirname(path.dirname(path.dirname(bash_path))),
+            ];
+            for(var g = 0; g < git_roots.length; g++){
+                var git_bash_exe = path.join(git_roots[g], 'git-bash.exe');
+                try{
+                    if(fs.existsSync(git_bash_exe)){
+                        var gb_child = spawn(git_bash_exe, ['--cd=' + (cwd || process.env.USERPROFILE || '')], {
+                            detached: true,
+                            stdio: 'ignore',
+                            windowsHide: false,
+                        });
+                        gb_child.on('error', function(error){
+                            MyLog.Error('[bash] open git-bash fail: ' + error.toString());
+                        });
+                        gb_child.unref();
+                        return;
+                    }
+                }catch(e){}
+            }
+            // 没有 git-bash.exe 时直接启动 bash.exe（继承 cwd）
+            var child = spawn(bash_path, ['-i'], {
+                cwd: cwd || undefined,
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: false,
+            });
+            child.on('error', function(error){
+                MyLog.Error('[bash] open bash fail: ' + error.toString());
+            });
+            child.unref();
+            return;
+        }
+
+        if(process.platform === 'darwin'){
+            var terminal = fs.existsSync('/Applications/iTerm.app') ? 'iTerm' : 'Terminal';
+            var mac_child = spawn('open', ['-a', terminal, cwd || process.env.HOME || '/'], {
+                detached: true,
+                stdio: 'ignore',
+            });
+            mac_child.on('error', function(error){
+                MyLog.Error('[bash] open terminal fail: ' + error.toString());
+            });
+            mac_child.unref();
+            return;
+        }
+
+        // Linux：依次尝试常见终端模拟器
+        var linux_cwd = cwd || process.env.HOME || '/';
+        var terminals = [
+            {cmd: 'x-terminal-emulator', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'gnome-terminal', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'konsole', args: ['--workdir', linux_cwd]},
+            {cmd: 'xfce4-terminal', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'mate-terminal', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'tilix', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'xterm', args: ['-e', 'bash'], cwd: linux_cwd},
+        ];
+        for(var i = 0; i < terminals.length; i++){
+            if(!MyOs._CommandExists(terminals[i].cmd)){
+                continue;
+            }
+            var term_child = spawn(terminals[i].cmd, terminals[i].args, {
+                cwd: terminals[i].cwd || undefined,
+                detached: true,
+                stdio: 'ignore',
+            });
+            term_child.on('error', function(error){
+                MyLog.Error('[bash] open terminal fail: ' + error.toString());
+            });
+            term_child.unref();
+            return;
+        }
+        throw new Error('未找到可用的终端程序');
+    }
+
+    /**
+     * 判断命令是否存在于 PATH 中（仅用于 Unix）
+     */
+    static _CommandExists(cmd){
+        try{
+            execSync('command -v ' + cmd, {stdio: 'ignore'});
+            return true;
+        }catch(e){
+            return false;
+        }
     }
 
     /**

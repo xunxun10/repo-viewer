@@ -326,6 +326,12 @@ async function Init(){
     g_sys_params.daily_update_time = g_conf.GetOrSet('daily_update_time', '06:00');
     g_sys_params.daily_update_count = parseInt(g_conf.GetOrSet('daily_update_count', 6), 10);
 
+    // diff 弹框设置（比对模式、过滤正则、是否只显示变更行），默认按行比对
+    g_sys_params.diff_mode = g_conf.GetOrSet('diff_mode', 'line');
+    g_sys_params.diff_regex = g_conf.Get('diff_regex') || '';
+    g_sys_params.diff_exclude_regex = g_conf.Get('diff_exclude_regex') || '';
+    g_sys_params.diff_only_changes = g_conf.GetOrSet('diff_only_changes', '0');
+
     MyActionLog.Init(path.join(g_sys_params.local_data_dir, 'logs'));
 }
 
@@ -588,6 +594,15 @@ function HandleWebMsg(event, msg){
                 }
                 SendInfoToWeb("save settings ok");
             },
+            "get-diff-settings":function(v){
+                // 返回已持久化的 diff 设置，供前端初始化
+                CallWeb('diff-settings-init', {
+                    mode: g_sys_params.diff_mode || 'line',
+                    regex: g_sys_params.diff_regex || '',
+                    excludeRegex: g_sys_params.diff_exclude_regex || '',
+                    onlyChanges: String(g_sys_params.diff_only_changes) === '1',
+                });
+            },
             "save-repo-url":function(v){
                 viewer_db.AddRepo(v.repo_url, v.nickname).then(() => {
                     CallWeb('save-repo-url-ok', v)
@@ -668,6 +683,52 @@ function HandleWebMsg(event, msg){
             'open-repo-folder':function(v){
                 var local_path = g_sys_params.cur_repo_viewer.Api().GetLocalPath(v);
                 MyOs.OpenDir(local_path);
+            },
+            'check-bash':function(v){
+                // 检测 bash / Git Bash 是否可用，前端据此决定是否显示“open bash”菜单
+                var bash_path = MyOs.GetBashPath();
+                CallWeb('bash-support', {available: !!bash_path, path: bash_path || ''});
+            },
+            'open-repo-bash':function(v){
+                // 进入指定路径所在目录并打开 bash
+                var api = g_sys_params.cur_repo_viewer.Api();
+                if(typeof api.GetLocalPath !== 'function'){
+                    SendInfoToWeb('当前仓库未本地缓存，无法打开 bash');
+                    return;
+                }
+                var local_path = api.GetLocalPath(v);
+                var dir_path = local_path;
+                if(!fs.existsSync(dir_path)){
+                    // 目标路径不存在时退回到仓库本地根目录
+                    if(typeof api.GetLocalRepoPath === 'function'){
+                        dir_path = api.GetLocalRepoPath();
+                    }
+                }
+                if(!fs.existsSync(dir_path)){
+                    SendInfoToWeb('本地路径不存在: ' + dir_path);
+                    return;
+                }
+                try{
+                    MyOs.OpenBash(dir_path);
+                    SendInfoToWeb('open bash: ' + dir_path);
+                }catch(e){
+                    SendErrorToWeb('打开 bash 失败: ' + (e && e.message ? e.message : e));
+                }
+            },
+            'open-repo-file-with-global-editor':function(v){
+                // 忽略按扩展名配置的规则，直接使用全局编辑器命令打开文件
+                let api = g_sys_params.cur_repo_viewer.Api();
+                let ide_cmd = g_sys_params.ide_cmd;
+                if (typeof api.GetLocalPath === 'function' && api.GetCacheStatus()){
+                    var local_path = api.GetLocalPath(v);
+                    var local_repo_path = api.GetLocalRepoPath();
+                    MyOs.OpenFileWithIde(local_path, local_repo_path, ide_cmd, '');
+                }else{
+                    let tmp_file = path.join(g_sys_params.tmp_dir, path.basename(v));
+                    api.ExportRepoFile(v, tmp_file).then((data) => {
+                        MyOs.OpenFileWithIde(tmp_file, g_sys_params.tmp_dir, ide_cmd, '');
+                    })
+                }
             },
             "get-repo-log":function(v){
                 g_sys_params.cur_repo_viewer.Api().GetRepoLog(v).then((data) => {

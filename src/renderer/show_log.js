@@ -42,9 +42,10 @@ function ShowLogDialog(v, path){
     _log_selected_indexs = [];
     _log_commit_files_loading = {};
     // 显示修改的文件列表 v.files:[{path, action}]
-    html += `<div id='log-file-container'></div><div id='log-msgs-container'></div>`;
+    html += `<div id='log-file-container'></div>`;
     // git 仓库支持强制拉取远端更新后刷新提交记录
-    var _op_btns = `<button id='more-log-btn' class='btn btn-default'><span class=''>More</span></button>`;
+    var _op_btns = `<button id='copy-log-btn' class='btn btn-default' title='复制选中的提交记录（Revision | Author | Message）'>Copy</button>` +
+        `<button id='more-log-btn' class='btn btn-default'><span class=''>More</span></button>`;
     if(_IsGitRepoView()){
         _op_btns = `<button id='refresh-log-btn' class='btn btn-default' title='强制更新当前分支缓存（fetch + rebase）并重新加载提交记录'>Refresh</button>` + _op_btns;
     }
@@ -61,6 +62,8 @@ function ShowLogDialog(v, path){
         }
         var cur = $(this);
         if(e.shiftKey){
+            // 避免 shift 选择提交区间时顺带选中页面文字
+            e.preventDefault();
             // 先取消所有active状态
             $(".log-item-row").removeClass('active');
             // 将_last_shift_click和cur之间的元素选中
@@ -80,7 +83,6 @@ function ShowLogDialog(v, path){
                 var end_ver = $(".log-item-row").eq(start).find('.log-item-revision').text();
                 gv.gv_selected_log_version = [begin_ver, end_ver];
             }
-            ShowLogMsg(active_index);
             ShowLogFiles(active_index);
             // console.log(`select indexs: ${active_index}`);  // debug console
         }else{
@@ -90,12 +92,15 @@ function ShowLogDialog(v, path){
             var selected_log_vision = $(this).find('.log-item-revision').text();
             gv.gv_selected_log_version = [selected_log_vision, selected_log_vision];
             var active_index = [$(this).index()];
-            ShowLogMsg(active_index);
             ShowLogFiles(active_index);
             // console.log(`select indexs: ${active_index}`);  // debug console
 
             _last_shift_click = cur;
         }
+    });
+
+    $("#copy-log-btn").off('click').on('click', function(){
+        CopySelectedLogMsg();
     });
 
     $("#more-log-btn").off('click').on('click', function(){
@@ -162,14 +167,23 @@ function _GenLogMegHtml(v, exists_num=0){
     return html;
 }
 
-// 展示所有提交日志
-function ShowLogMsg(indexs){
-    var html = 'MSG: ';
+// 复制当前选中的提交记录（Revision | Author | Message）
+function CopySelectedLogMsg(){
+    var indexs = _log_selected_indexs || [];
+    var lines = [];
     for(var i = 0; i < indexs.length; i++){
         var cur_v = gv.gv_log_data[indexs[i]];
-        html += `${cur_v.revision} | ${cur_v.author} | ${cur_v.msg.replace(/[;.；。]\s*$/g, '')}; `;
+        if(!cur_v){
+            continue;
+        }
+        lines.push(`${cur_v.revision} | ${cur_v.author} | ${cur_v.msg.replace(/[;.；。]\s*$/g, '')}`);
     }
-    $('#log-msgs-container').text(html);
+    if(lines.length === 0){
+        Info('no commit selected');
+        return;
+    }
+    MyOs.CopyTextToClipboard(lines.join('\n'));
+    MyModal.Toast('已复制提交记录');
 }
 
 // copy 关系映射：目标路径 -> {src: 来源路径, copyRev: 复制产生版本}
@@ -322,6 +336,58 @@ function OnCommitFilesFailed(v){
     }
 }
 
+// 将选中提交涉及的文件按路径合并去重。
+// 选中行按提交从新到旧排列，因此 entries[0] 是最新一次变更，最后一项是最旧一次变更。
+// 同时根据首尾两次变更的动作判断文件在选中区间前后是否存在，供双击查看差异时确定起止版本。
+function _AggregateLogFiles(file_entries){
+    var groups = [];
+    var group_map = {};
+    for(var i = 0; i < file_entries.length; i++){
+        var f = file_entries[i];
+        // 同一文件可能在多个选中提交中重复出现（每次提交的 revision 不同），按路径+类型合并
+        var key = (f.path || '') + '\u0000' + (f.kind || '');
+        var group = group_map[key];
+        if(!group){
+            group = {path: f.path, kind: f.kind, entries: []};
+            group_map[key] = group;
+            groups.push(group);
+        }
+        group.entries.push(f);
+    }
+    for(var i = 0; i < groups.length; i++){
+        var g = groups[i];
+        var newest = g.entries[0];
+        var oldest = g.entries[g.entries.length - 1];
+        // 最旧一次变更是 A，说明文件在区间内才新增；最新一次是 D，说明区间内已删除
+        g.added_in_range = oldest.action === 'A';
+        g.deleted_in_range = newest.action === 'D';
+        if(g.added_in_range && g.deleted_in_range){
+            g.action = 'A/D';
+        }else if(g.added_in_range){
+            g.action = 'A';
+        }else if(g.deleted_in_range){
+            g.action = 'D';
+        }else if(g.entries.some(function(e){ return e.action === 'R'; })){
+            // 重命名仍沿用原有查看逻辑，不按区间做特殊聚合
+            g.action = 'R';
+        }else{
+            g.action = 'M';
+        }
+        // 属性/文本变更在区间内任意一次出现即保留对应入口
+        g.has_prop = g.entries.some(function(e){ return e.prop_mods == 'true'; });
+        g.text_mods = g.entries.some(function(e){ return e.text_mods != 'false'; }) ? 'true' : 'false';
+        var copy_entry = null;
+        for(var j = 0; j < g.entries.length; j++){
+            if(g.entries[j].copy_from){
+                copy_entry = g.entries[j];
+                break;
+            }
+        }
+        g.copy_from = copy_entry ? copy_entry.copy_from : '';
+    }
+    return groups;
+}
+
 function _RenderLogFiles(indexs){
     var html = '';
     // 聚合所有已加载的files信息
@@ -344,64 +410,63 @@ function _RenderLogFiles(indexs){
             files.push(...cur_v.files);
         }
     }
-    // 去重
-    var files_key = {};
-    files = files.filter((obj, index) => {
-        const str = JSON.stringify(obj);
-        var exists = files_key.hasOwnProperty(str);
-        files_key[str] = true;
-        return !exists;
-    });
 
     // 按弹框路径过滤文件列表：svn log -v 列出的是每条提交的全部变更文件（含与选中路径
     // 无关的文件；pre-copy 提交的路径还位于源分支命名空间），pre-copy 路径经 copy 关系
     // 转换回当前分支路径后再匹配，只保留与选中路径相关的文件（提交列表由 svn log 自身
     // 按路径过滤，无需前端处理）。
     var cur_path = (_log_dialog_path || '').replace(gv.gv_repo_head, '');
+    var copy_map = _BuildCopyMap();
     if(cur_path){
-        var copy_map = _BuildCopyMap();
         files = files.filter(function(f){
             return _IsLogPathRelated(f.path, cur_path, copy_map);
         });
     }
+    // 同一文件在多个选中提交中重复出现时合并为一条，并保留区间首尾动作用于 diff
+    files = _AggregateLogFiles(files);
 
     // http://git.mine/svn 仓库在 copy 后会在不同分支保留来源文件，需一并列出并支持 diff
     for(var i = 0; i < files.length; i++){
-        var copy_from_str = `<span class='log-file-from' title='copy from ${files[i].copy_from}'>${files[i].copy_from}</span>`;
-        if(files[i].prop_mods == 'true'){
-            var prop_mod = 'P';
-            html += `<div class='log-file-item'><span class='log-file-action'>${files[i].action}</span><span class='log-prop-action' title="属性变更">${prop_mod}</span>|<span class='log-file-path'>${files[i].path}</span>${copy_from_str}</div>`;
+        var action_cls = 'log-action-' + String(files[i].action || '').toLowerCase().replace(/[^a-z]/g, '');
+        var copy_from_str = '';
+        if(files[i].copy_from){
+            copy_from_str = `<span class='log-file-from' title='copy from ${files[i].copy_from}'>← ${files[i].copy_from}</span>`;
+        }
+        if(files[i].has_prop){
+            html += `<div class='log-file-item' data-log-file-idx='${i}' title='${files[i].path}'><span class='log-file-action ${action_cls}'>${files[i].action}</span><span class='log-prop-action' title="属性变更">P</span><span class='log-file-path'>${files[i].path}</span>${copy_from_str}</div>`;
         }
         // 对于文件夹，只对text_mode进行diff
         var no_diff_class = ""
         if(files[i].text_mods == 'false'){
             no_diff_class = 'not-diff';
         }
-        html += `<div class='log-file-item ${no_diff_class}'><span class='log-file-action'>${files[i].action}</span><span class='log-prop-action' title="属性变更"></span>|<span class='log-file-path'>${files[i].path}</span>${copy_from_str}</div>`;
+        html += `<div class='log-file-item ${no_diff_class}' data-log-file-idx='${i}' title='${files[i].path}'><span class='log-file-action ${action_cls}'>${files[i].action}</span><span class='log-prop-action' title="属性变更"></span><span class='log-file-path'>${files[i].path}</span>${copy_from_str}</div>`;
     }
     if(has_loading){
         html += `<div class='log-file-loading'>Loading changed files...</div>`;
     }
     $('#log-file-container').html(html);
-    // 双击文件获取文件变更内容
-    $(".log-file-item").dblclick(function(){
-        var path = $(this).find('.log-file-path').text();
+    // 双击文件获取文件变更内容（只绑定当前日志弹框内的文件条目）
+    $("#log-file-container .log-file-item").dblclick(function(){
+        var file_idx = parseInt($(this).attr('data-log-file-idx'), 10);
+        var file_info = isNaN(file_idx) ? null : files[file_idx];
+        var path = file_info ? file_info.path : $(this).find('.log-file-path').text();
         // 检查节点是否含有no-diff类，如果有则不进行diff
         if($(this).hasClass('not-diff')){
             Info(`skip show diff for dir ${path}`);
             return;
         }
-        var action = $(this).find('.log-file-action').text();
+        var action = file_info ? file_info.action : $(this).find('.log-file-action').text();
         var prop_mod = $(this).find('.log-prop-action').text();
         // 范围为 [begin, end],前包后包
         var begin = null, end=null;
-        if(action == 'M'){
-            begin = gv.gv_selected_log_version[0];
-            end = gv.gv_selected_log_version[1];
-        }else if(action == 'A'){
-            end = gv.gv_selected_log_version[1];
-        }else if(action == 'D'){
-            begin = gv.gv_selected_log_version[0];
+        // 聚合后文件可能跨越多个选中提交：以选中区间首尾为 diff 端点，
+        // 区间内新增的文件不需要比较旧版本，区间内已删除的文件不需要比较新版本。
+        if(file_info && (action == 'M' || action == 'A' || action == 'D')){
+            var begin_ver = gv.gv_selected_log_version[0];
+            var end_ver = gv.gv_selected_log_version[1];
+            begin = file_info.added_in_range ? null : begin_ver;
+            end = file_info.deleted_in_range ? null : end_ver;
         }
         if(prop_mod.length > 0){
             // 展示属性变更；属性的跨 copy 对比暂不处理，沿用原路径
@@ -417,15 +482,5 @@ function _RenderLogFiles(indexs){
             }
             CallSys('get-repo-file-diff', {path:gv.gv_repo_head+diff_path, begin:begin, end:end, copy_src: copy_src ? gv.gv_repo_head+copy_src : null});
         }
-    });
-    // log-file-item 点击时生成MSG信息
-    $(".log-file-item").off('click').on('click', function(){
-        // 将条目转换为文本，并在每个子div内容间添加空格
-        var msg = '';
-        msg += $(this).find('.log-file-action').text() + '   ';
-        msg += $(this).find('.log-prop-action').text() + '   ';
-        msg += $(this).find('.log-file-path').text() + '   ';
-        msg += $(this).find('.log-file-from').text() + '   ';
-        $('#log-msgs-container').html('<pre>CHG: ' + msg + '</pre>');
     });
 }

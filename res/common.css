@@ -14,6 +14,10 @@
   --color-danger: #d93025;
   --color-success: #188038;
   --color-warning: #f9ab00;
+  --color-warning-text: #b06000;
+  --color-warning-light: #fef7e0;
+  --color-purple: #7b1fa2;
+  --color-purple-light: #f3e8fd;
   --color-diff-green-bg: #e6f4ea;
   --color-diff-red-bg: #fce8e6;
   --shadow-sm: 0 1px 3px rgba(0,0,0,0.08);
@@ -68,6 +72,12 @@ body {
   outline: 0;
   -webkit-box-shadow: inset 0 1px 1px rgba(0,0,0,.075), 0 0 0 2px rgba(26,115,232,0.15);
   box-shadow: inset 0 1px 1px rgba(0,0,0,.075), 0 0 0 2px rgba(26,115,232,0.15);
+}
+/* 地址自动补全下拉：长地址保持单行，不折行 */
+.ui-autocomplete .ui-menu-item {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #access-btn{
     min-width: 60px;
@@ -379,7 +389,8 @@ tr,th,td{
 }
 .log-item-row {
     margin:5px 1px;
-    user-select: none;
+    /* 允许直接选中提交记录文字复制（底部 MSG 块已移除） */
+    user-select: text;
     transition: background-color 0.15s ease;
 }
 .log-item-row:hover {
@@ -405,12 +416,38 @@ tr,th,td{
     color: var(--color-text-secondary);
 }
 .log-item-msg{
-    width: calc(100% - 350px -10px);
+    width: calc(100% - 360px);
 }
 #log-item-container{
     max-height: 220px;
     overflow-y: auto;
+    border: 1px solid var(--color-border);
     border-radius: var(--radius);
+}
+/* 外框交给容器绘制：表格自身不画边框，避免方角被容器的圆角裁剪出缺口 */
+#log-item-container table{
+    border: none;
+    border-collapse: separate;
+    border-spacing: 0;
+}
+#log-item-container th,
+#log-item-container td{
+    border: none;
+    border-bottom: 1px solid var(--color-border-light);
+    vertical-align: top;
+}
+#log-item-container th{
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--color-bg);
+    color: var(--color-text-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+    text-align: left;
+}
+#log-item-container tbody tr:last-child td{
+    border-bottom: none;
 }
 #log-file-container{
     margin-top: 10px;
@@ -420,25 +457,9 @@ tr,th,td{
     padding: 10px;
     border-radius: var(--radius);
 }
-#log-msgs-container{
-    margin-top: 5px;
-    max-height: 80px;
-    overflow-y: auto;
-    border: 1px solid var(--color-border);
-    padding: 5px 5px;
-    font-size: 13px;
-    border-radius: var(--radius);
-    background: var(--color-bg);
-}
-#log-msgs-container pre{
-    margin: 0px;
-    border: none;
-    background-color: inherit;
-    padding: 0px;
-}
 
 #log-operation{
-    margin-top: 8px;
+    margin-top: 16px;
     text-align: right;
 }
 
@@ -448,35 +469,112 @@ tr,th,td{
 
 /* 提交对应的修改文件列表对话框 */
 .log-file-item{
-    margin: 5px 0px;
-    user-select: none;
-}
-.log-file-action{
-    display: inline-block;
-    width: 20px;
-    padding-left: 5px;
-}
-.log-prop-action{
-    display: inline-block;
-    width: 20px;
-    padding-left: 5px;
-}
-.log-file-from{
-    display: inline-block;
-    width: 300px;
-    padding-left: 10px;
-}
-.log-file-path{
-    display: inline-block;
-    width: calc(100% - 10px - 20px - 20px - 300px);
-    padding-left: 10px;
+    margin: 1px 0;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    line-height: 18px;
+    /* 允许直接选中文件记录文字复制 */
+    user-select: text;
+    transition: background-color 0.15s ease;
 }
 .log-file-item:hover{
     cursor: pointer;
     background-color: var(--color-hover);
 }
+.log-file-item.not-diff:hover{
+    cursor: default;
+}
+.log-file-item.not-diff .log-file-path{
+    color: var(--color-text-secondary);
+}
+
+/* 变更动作标记：A/M/D/R 使用不同配色，未匹配的动作保持灰色 */
+.log-file-action{
+    display: inline-block;
+    min-width: 20px;
+    height: 18px;
+    margin-right: 8px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--color-hover);
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+    vertical-align: top;
+}
+.log-file-action.log-action-a{
+    background: var(--color-diff-green-bg);
+    color: var(--color-success);
+}
+.log-file-action.log-action-m{
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
+}
+.log-file-action.log-action-d{
+    background: var(--color-diff-red-bg);
+    color: var(--color-danger);
+}
+.log-file-action.log-action-r,
+.log-file-action.log-action-c{
+    background: var(--color-purple-light);
+    color: var(--color-purple);
+}
+
+/* 属性变更标记 P */
+.log-prop-action{
+    display: inline-block;
+    min-width: 18px;
+    height: 18px;
+    margin-right: 6px;
+    padding: 0 4px;
+    border: 1px solid var(--color-warning);
+    border-radius: 4px;
+    background: var(--color-warning-light);
+    color: var(--color-warning-text);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    text-align: center;
+    vertical-align: top;
+}
+
+/* copy 来源路径：跟随在文件路径下方，不占用路径宽度 */
+.log-file-from{
+    display: block;
+    margin: 1px 0 0 28px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.log-file-action:empty,
+.log-prop-action:empty,
+.log-file-from:empty{
+    display: none;
+}
+
+.log-file-path{
+    display: inline-block;
+    width: calc(100% - 10px - 20px - 20px - 300px);
+    padding-left: 10px;
+}
+#log-file-container .log-file-path{
+    width: calc(100% - 54px);
+    padding-left: 0;
+    font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: top;
+}
 .log-file-loading{
     margin: 5px 0px;
+    padding: 0 8px;
     color: var(--color-text-muted);
     font-size: 13px;
 }
@@ -1042,4 +1140,58 @@ tr,th,td{
 .bc-empty {
     padding: 12px;
     color: var(--color-text-muted);
+}
+
+/* ==================== 右键菜单（jquery.contextMenu） ==================== */
+.context-menu-list {
+    min-width: 176px;
+    max-width: 320px;
+    padding: 4px;
+    margin: 4px;
+    font-family: inherit;
+    font-size: 13px;
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-light);
+    border-radius: 8px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .14), 0 1px 3px rgba(0, 0, 0, .08);
+    animation: cm-fade-in .1s ease-out;
+    overflow: hidden;
+}
+
+@keyframes cm-fade-in {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+.context-menu-item {
+    padding: 7px 12px;
+    margin: 1px 0;
+    color: var(--color-text);
+    line-height: 18px;
+    white-space: nowrap;
+    border-radius: 5px;
+    background-color: transparent;
+    transition: background-color .12s ease, color .12s ease;
+}
+
+.context-menu-item.context-menu-hover {
+    color: var(--color-primary);
+    background-color: var(--color-primary-light);
+    cursor: pointer;
+}
+
+.context-menu-item.context-menu-disabled {
+    color: var(--color-text-muted);
+    background-color: transparent;
+    cursor: default;
+}
+
+.context-menu-separator {
+    padding: 0;
+    margin: 5px 8px;
+    border-bottom: 1px solid var(--color-border-light);
 }
