@@ -128,7 +128,7 @@ function _detect_platform() {
 }
 
 # 用 7za 按分片大小压缩并做单分卷兜底重命名。
-# $1=zip 名（不含扩展），$2=待压缩目录，$3=分片大小（如 99m）。成功返回 0，失败返回 1。
+# $1=zip 名（不含扩展），$2=待压缩目录，$3=分片大小（如 200m）。成功返回 0，失败返回 1。
 function _zip_pack(){
     local zname=$1
     local srcdir=$2
@@ -151,8 +151,8 @@ function _zip_pack(){
 function pack(){
     local t_start=$(date +%s)
     local version=$(grep 'version' $S_DIR/package.json | awk -F '"' '{print $4}')
-    # 所有平台统一按最大 99MB 分片压缩
-    local split_size="99m"
+    # 所有平台统一按最大 200MB 分片压缩
+    local split_size="200m"
 
     _detect_platform
 
