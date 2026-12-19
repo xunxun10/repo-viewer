@@ -618,17 +618,20 @@ function HandleWebMsg(event, msg){
                     CallWeb('show-saved-repo-list', data)
                 })
             },
+            "save-saved-repo-order":function(v){
+                viewer_db.SetRepoOrder(v);
+            },
             "init-accessed-repo-list":function(v){
                 // 获取保存的仓库访问列表信息
                 viewer_db.GetAccessedRepos().then((data) => {
                     CallWeb('init-accessed-repo-list', data)
                 })
             },
-            "get-recent-repos":function(v){
-                // 获取最近访问的仓库列表
-                viewer_db.GetRecentAccessedRepos(15).then((data) => {
-                    CallWeb('show-recent-repos', data)
-                })
+            "get-recent-repos":async function(v){
+                // 获取最近访问的仓库列表，并附带定时刷新范围内的仓库用于前端标识
+                let repos = await viewer_db.GetRecentAccessedRepos(15);
+                let daily_repos = await GetDailyUpdateRepos();
+                CallWeb('show-recent-repos', { repos: repos, daily_update_repos: daily_repos });
             },
             "edit-accessed-repo-list":async function(v){
                 let all_acc_repos = await viewer_db.GetAccessedRepos();
@@ -689,7 +692,7 @@ function HandleWebMsg(event, msg){
                 var bash_path = MyOs.GetBashPath();
                 CallWeb('bash-support', {available: !!bash_path, path: bash_path || ''});
             },
-            'open-repo-bash':function(v){
+            'open-repo-bash':async function(v){
                 // 进入指定路径所在目录并打开 bash
                 var api = g_sys_params.cur_repo_viewer.Api();
                 if(typeof api.GetLocalPath !== 'function'){
@@ -709,10 +712,12 @@ function HandleWebMsg(event, msg){
                     return;
                 }
                 try{
-                    MyOs.OpenBash(dir_path);
+                    await MyOs.OpenBash(dir_path);
                     SendInfoToWeb('open bash: ' + dir_path);
                 }catch(e){
-                    SendErrorToWeb('打开 bash 失败: ' + (e && e.message ? e.message : e));
+                    var err_msg = '打开 bash 失败: ' + (e && e.message ? e.message : e);
+                    MyLog.Error(err_msg);
+                    SendErrorToWeb(err_msg);
                 }
             },
             'open-repo-file-with-global-editor':function(v){
@@ -952,6 +957,19 @@ function OpenSettings() {
 
 // ==================================================== 后台定时任务 ====================================================
 
+/**
+ * 获取定时刷新范围内的仓库：从左侧常用列表中按显示顺序取前 N 个 Git 仓库
+ * @returns {Promise<Array<string>>} 仓库URL列表
+ */
+async function GetDailyUpdateRepos() {
+    const repoCount = g_sys_params.daily_update_count > 0 ? g_sys_params.daily_update_count : 6;
+    const savedRepos = await viewer_db.GetRepoList();
+    return savedRepos
+        .map(r => r.repo)
+        .filter(url => RepoUrl.GetRepoType(url) === 'git')
+        .slice(0, repoCount);
+}
+
 async function RunDailyUpdate() {
     // 锁检查：只有持有调度器锁的实例才执行更新
     if (!g_scheduler_lock) {
@@ -980,10 +998,9 @@ async function RunDailyUpdate() {
     const taskStartTime = Date.now();
 
     try {
-        const repoCount = g_sys_params.daily_update_count > 0 ? g_sys_params.daily_update_count : 6;
-        const repos = await viewer_db.GetFrequentlyUsedRepos(15, repoCount, 'git');
+        const repos = await GetDailyUpdateRepos();
         if (repos.length === 0) {
-            const msg = `[${taskId}] No repos with access records found, skipping update`;
+            const msg = `[${taskId}] No saved git repos found in common list, skipping update`;
             MyLog.Info(msg);
             MyActionLog.Add(msg, 'info');
             SendInfoToWeb(msg);

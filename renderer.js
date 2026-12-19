@@ -899,6 +899,8 @@ function EditAccessedRepoList(repo_list){
     }, null, null, "Edit accessed repo info");
 }
 
+var _saved_repo_drag_ended_at = 0;
+
 function ShowSavedRepoList(repo_list){
     var container = $('#repos');
     var html = `<button id="recent-repos-btn" class="top-btn" title="最近访问的仓库">最近</button>`;
@@ -926,8 +928,32 @@ function ShowSavedRepoList(repo_list){
             CallSys('get-recent-repos');
         }
     });
+    // 支持拖动排序
+    $('#saved-repo-list').sortable({
+        items: '.saved-repo-item',
+        axis: 'y',
+        cursor: 'move',
+        tolerance: 'pointer',
+        placeholder: 'saved-repo-placeholder',
+        forcePlaceholderSize: true,
+        stop: function(){
+            // 记录拖动结束时间，避免拖动后误触发点击打开仓库
+            _saved_repo_drag_ended_at = Date.now();
+        },
+        update: function(){
+            var order = [];
+            $('#saved-repo-list .saved-repo-item').each(function(){
+                order.push($(this).attr('url'));
+            });
+            CallSys('save-saved-repo-order', order);
+        }
+    });
     // 点击后设置repo_url并调用access-btn；Ctrl+点击时以新进程打开对应仓库
     $(".saved-repo-item").click(function(e){
+        if (Date.now() - _saved_repo_drag_ended_at < 200) {
+            e.preventDefault();
+            return;
+        }
         var repo_url = $(this).attr('url');
         if (e.ctrlKey) {
             CallSys('open-repo-in-new-process', repo_url);
@@ -1090,8 +1116,46 @@ function BindHotKey(){
     BindFilePathCopyHotKey("#tree-container");
 }
 
-function ShowRecentRepos(repo_list){
-    if (!repo_list || repo_list.length === 0) {
+function _EscapeRecentRepoHtml(str){
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _ParseRecentRepoInfo(url){
+    var raw = String(url || '').replace(/\/$/, '');
+    var type = (raw.endsWith('.git') || raw.indexOf('git@') !== -1 || raw.indexOf('.git/') !== -1) ? 'git' : 'svn';
+    var host = '';
+    var path = raw;
+    // 兼容 git@host:path 形式
+    var scp = raw.match(/^([^@/]+)@([^:]+):(.+)$/);
+    if (scp) {
+        host = scp[2];
+        path = scp[3];
+    } else {
+        try {
+            var u = new URL(raw);
+            host = u.host || u.hostname || '';
+            path = (u.pathname || '').replace(/^\/+/, '');
+        } catch (e) {}
+    }
+    var segments = path.split('/').filter(function(s){ return s; });
+    var name = segments.length > 0 ? segments[segments.length - 1] : raw;
+    // 对 svn 的 trunk/branches/tags 路径，取上一级作为仓库名
+    if (/^(trunk|branches|tags)$/i.test(name) && segments.length > 1) {
+        name = segments[segments.length - 2];
+    }
+    name = name.replace(/\.git$/i, '');
+    if (!name) name = raw;
+    return { name: name, host: host, type: type, url: raw };
+}
+
+function ShowRecentRepos(data){
+    var repo_list = Array.isArray(data) ? data : ((data && data.repos) || []);
+    if (repo_list.length === 0) {
         MyModal.Alert("暂无最近访问记录");
         return;
     }
@@ -1099,14 +1163,38 @@ function ShowRecentRepos(repo_list){
     $('#tree-container').hide();
     $('#repo-files').hide();
     $('#recent-repos-board').show().css('width', 'calc(100% - 60px)');
-    
-    var html = '';
+    $('#recent-repos-count').text('共 ' + repo_list.length + ' 个仓库');
+
+    // 构建定时刷新范围集合（忽略末尾斜杠差异）
+    var daily_repo_set = {};
+    var daily_repos = (data && data.daily_update_repos) || [];
+    for (var i = 0; i < daily_repos.length; i++) {
+        daily_repo_set[String(daily_repos[i]).replace(/\/$/, '')] = true;
+    }
+
+    var html = `<div class="recent-repos-grid">`;
     for (var i = 0; i < repo_list.length; i++) {
         var url = repo_list[i];
-        // 展示完整路径，超出宽度时由 CSS 在末尾省略（title 提供完整路径）
-        var display = url.replace(/\/$/,'');
-        html += `<div class='recent-repos-item' title="${url}" url="${url}">${display}</div>`;
+        var info = _ParseRecentRepoInfo(url);
+        var display = url.replace(/\/$/, '');
+        var is_daily = !!daily_repo_set[String(url).replace(/\/$/, '')];
+        var window_title = is_daily ? `${url}（属于定时刷新范围）` : url;
+        var initial = _EscapeRecentRepoHtml(info.name.slice(0, 1).toUpperCase());
+        var type_label = info.type === 'git' ? 'GIT' : 'SVN';
+        var daily_tag = is_daily ? `<span class='recent-repos-tag' title='属于定时刷新范围'>定时</span>` : '';
+        html += `<div class='recent-repos-item' title="${_EscapeRecentRepoHtml(window_title)}" url="${_EscapeRecentRepoHtml(url)}">
+            <span class='recent-repos-avatar recent-repos-avatar-${info.type}'>${initial}</span>
+            <div class='recent-repos-info'>
+                <div class='recent-repos-name-row'>
+                    <span class='recent-repos-name'>${_EscapeRecentRepoHtml(info.name)}</span>
+                    <span class='recent-repos-type recent-repos-type-${info.type}'>${type_label}</span>
+                    ${daily_tag}
+                </div>
+                <div class='recent-repos-url'>${_EscapeRecentRepoHtml(display)}</div>
+            </div>
+        </div>`;
     }
+    html += `</div>`;
     $('#recent-repos-list').html(html);
     // 点击项填充到输入框并访问
     $(".recent-repos-item").click(function(){

@@ -154,7 +154,7 @@ body {
     padding: 0;
     margin: 0;
     overflow-y: auto;
-    background: var(--color-surface);
+    background: var(--color-bg);
     box-shadow: var(--shadow-sm);
 }
 .repo-dir,.repo-file, .repo-file-head{
@@ -702,42 +702,151 @@ tr,th,td{
     background-color: var(--color-primary-light);
     border-color: var(--color-primary);
 }
+.saved-repo-item.ui-sortable-helper{
+    cursor: move;
+    box-shadow: var(--shadow-sm);
+}
+.saved-repo-placeholder{
+    width: 100%;
+    margin: 15px 0px;
+    border: 1px dashed var(--color-primary);
+    border-radius: var(--radius-sm);
+    background-color: var(--color-primary-light);
+    visibility: visible !important;
+}
 
 /* 最近访问仓库列表 - 右侧面板 */
 .recent-repos-head{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 8px 12px;
+    padding: 10px 16px;
     border-bottom: 1px solid var(--color-border-light);
-    background-color: var(--color-bg);
+    background-color: var(--color-surface);
+    border-radius: var(--radius) var(--radius) 0 0;
+    overflow: hidden;
 }
 .recent-repos-head-title{
+    float: left;
+    line-height: 23px;
     font-weight: 600;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--color-text);
 }
+.recent-repos-count{
+    float: left;
+    margin-left: 8px;
+    line-height: 23px;
+    font-size: 12px;
+    color: var(--color-text-muted);
+}
+#recent-repos-close-btn{
+    float: right;
+    margin-left: 0;
+}
 #recent-repos-list{
-    padding: 8px;
+    padding: 14px 16px 18px 16px;
+}
+.recent-repos-grid{
+    display: block;
 }
 .recent-repos-item{
-    padding: 8px 12px;
-    margin: 4px 0;
-    border-radius: var(--radius-sm);
+    display: block;
+    padding: 12px 14px;
+    border: 1px solid var(--color-border-light);
+    border-radius: var(--radius);
+    background-color: var(--color-surface);
+    box-shadow: var(--shadow-sm);
     cursor: pointer;
-    font-size: 12px;
-    /* 单行展示，超出面板宽度时在末尾省略，不做字符数截断 */
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+.recent-repos-item + .recent-repos-item{
+    margin-top: 10px;
+}
+.recent-repos-item:hover{
+    border-color: var(--color-primary);
+    box-shadow: var(--shadow-md);
+    transform: translateY(-1px);
+}
+.recent-repos-avatar{
+    display: inline-block;
+    vertical-align: top;
+    width: 36px;
+    height: 36px;
+    line-height: 36px;
+    margin-right: 10px;
+    border-radius: 8px;
+    text-align: center;
+    font-size: 16px;
+    font-weight: 700;
+    user-select: none;
+}
+.recent-repos-avatar-git{
+    background-color: #fff3e0;
+    color: #e65100;
+}
+.recent-repos-avatar-svn{
+    background-color: var(--color-purple-light);
+    color: var(--color-purple);
+}
+.recent-repos-info{
+    display: inline-block;
+    vertical-align: top;
+    width: calc(100% - 52px);
+}
+.recent-repos-name-row{
+    height: 20px;
+    line-height: 20px;
+    white-space: nowrap;
+    overflow: hidden;
+}
+.recent-repos-name{
+    display: inline-block;
+    max-width: calc(100% - 96px);
+    vertical-align: middle;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--color-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    border: 1px solid var(--color-border-light);
-    background-color: var(--color-surface);
-    transition: all 0.15s ease;
-    color: var(--color-text);
 }
-.recent-repos-item:hover{
+.recent-repos-type{
+    display: inline-block;
+    vertical-align: middle;
+    margin-left: 6px;
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+}
+.recent-repos-type-git{
+    background-color: #fff3e0;
+    color: #e65100;
+}
+.recent-repos-type-svn{
+    background-color: var(--color-purple-light);
+    color: var(--color-purple);
+}
+.recent-repos-tag{
+    display: inline-block;
+    vertical-align: middle;
+    margin-left: 6px;
+    padding: 0 6px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: 8px;
+    font-size: 10px;
     background-color: var(--color-primary-light);
-    border-color: var(--color-primary);
+    color: var(--color-primary);
+}
+.recent-repos-url{
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--color-text-secondary);
+    white-space: normal;
+    word-break: break-all;
 }
 
 /* ===== 层次 B：Bootstrap 3 显式覆盖 ===== */

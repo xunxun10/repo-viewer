@@ -38,6 +38,20 @@ class ViewerDb{
         if(!has_nickname){
             await this.db.Run('alter table repo_viewer add column nickname TEXT');
         }
+
+        // 如果不存在sort_order字段，则增加并按原插入顺序初始化
+        let res_order = await this.db.Query('PRAGMA table_info(repo_viewer)');
+        let has_sort_order = false;
+        for(let i=0; i<res_order.length; i++){
+            if(res_order[i].name == 'sort_order'){
+                has_sort_order = true;
+                break;
+            }
+        }
+        if(!has_sort_order){
+            await this.db.Run('alter table repo_viewer add column sort_order INTEGER');
+            await this.db.Run('update repo_viewer set sort_order = (select count(*) from repo_viewer r2 where r2.id <= repo_viewer.id)');
+        }
     }
 
     /**
@@ -94,7 +108,7 @@ class ViewerDb{
      * @returns {Array} 返回仓库列表
      */
     async GetRepoList(){
-        let res = await this.db.Query('select * from repo_viewer');
+        let res = await this.db.Query('select * from repo_viewer order by sort_order asc, id asc');
         return res;
     }
     /**
@@ -106,7 +120,9 @@ class ViewerDb{
     async AddRepo(repo_url, nickname=''){
         let res = await this.db.Query('select * from repo_viewer where repo = ?', [repo_url]);
         if(res.length < 1){
-            await this.db.Run('insert into repo_viewer(repo, nickname) values(?, ?)', [repo_url, nickname]);
+            let max_res = await this.db.Query('select max(sort_order) as max_sort from repo_viewer');
+            let max_sort = (max_res.length > 0 && max_res[0].max_sort != null) ? max_res[0].max_sort : 0;
+            await this.db.Run('insert into repo_viewer(repo, nickname, sort_order) values(?, ?, ?)', [repo_url, nickname, max_sort + 1]);
         }
         return true;
     }
@@ -117,6 +133,21 @@ class ViewerDb{
      */
     async DelRepo(repo_url){
         await this.db.Run('delete from repo_viewer where repo = ?', [repo_url]);
+        return true;
+    }
+
+    /**
+     * 保存仓库列表的显示顺序
+     * @param {Array} repo_urls 按显示顺序排列的仓库地址列表
+     * @returns
+     */
+    async SetRepoOrder(repo_urls){
+        if(!Array.isArray(repo_urls)){
+            return false;
+        }
+        for(let i = 0; i < repo_urls.length; i++){
+            await this.db.Run('update repo_viewer set sort_order = ? where repo = ?', [i + 1, repo_urls[i]]);
+        }
         return true;
     }
 

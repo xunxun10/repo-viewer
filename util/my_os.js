@@ -168,11 +168,78 @@ class MyOs{
     }
 
     /**
+     * 启动独立子进程，并确认进程成功启动。
+     * 部分终端模拟器在参数不兼容时会短暂启动后立即以非 0 退出，
+     * 这里捕获该情况并返回 stderr，便于调用方继续尝试其它终端或向前端提示错误。
+     * @param {string} program 程序路径或命令
+     * @param {string[]} args 参数列表
+     * @param {object} options spawn 选项
+     * @param {number} verify_ms 启动确认等待时间
+     * @returns {Promise<void>}
+     */
+    static _SpawnDetached(program, args, options = {}, verify_ms = 500){
+        return new Promise(function(resolve, reject){
+            var child;
+            try{
+                child = spawn(program, args, Object.assign({
+                    detached: true,
+                    stdio: ['ignore', 'ignore', 'pipe'],
+                }, options));
+            }catch(e){
+                reject(e);
+                return;
+            }
+            var stderr = '';
+            var settled = false;
+            var timer = null;
+            function finish_success(){
+                if(settled) return;
+                settled = true;
+                if(timer) clearTimeout(timer);
+                try{ if(child.stderr) child.stderr.destroy(); }catch(e){}
+                try{ child.unref(); }catch(e){}
+                resolve();
+            }
+            function finish_fail(err){
+                if(settled) return;
+                settled = true;
+                if(timer) clearTimeout(timer);
+                try{ if(child.stderr) child.stderr.destroy(); }catch(e){}
+                reject(err);
+            }
+            if(child.stderr){
+                child.stderr.on('data', function(chunk){
+                    if(stderr.length < 4096){
+                        stderr += chunk.toString();
+                    }
+                });
+            }
+            child.on('error', function(error){
+                finish_fail(new Error('spawn ' + program + ' failed: ' + error.message));
+            });
+            child.on('exit', function(code, signal){
+                if(code === 0){
+                    // 有些终端会先 fork 出实际窗口进程再以 0 退出，视为启动成功
+                    finish_success();
+                }else{
+                    var detail = stderr.trim();
+                    var msg = program + ' exited with code ' + code + (signal ? ' (signal ' + signal + ')' : '');
+                    if(detail) msg += ': ' + detail;
+                    finish_fail(new Error(msg));
+                }
+            });
+            // 进程仍在运行则视为启动成功
+            timer = setTimeout(finish_success, verify_ms);
+        });
+    }
+
+    /**
      * 进入指定目录并打开 bash 终端
      * Windows 使用 Git Bash 打开新控制台；macOS 使用 Terminal/iTerm；Linux 使用常见终端模拟器
      * @param {string} dir_path 目标目录
+     * @returns {Promise<void>}
      */
-    static OpenBash(dir_path){
+    static async OpenBash(dir_path){
         var bash_path = MyOs.GetBashPath();
         if(!bash_path){
             throw new Error('未找到 bash 或 Git Bash');
@@ -185,6 +252,7 @@ class MyOs{
         }catch(e){}
 
         if(process.platform === 'win32'){
+            var win_errors = [];
             // 优先使用 Git 自带的 git-bash.exe（mintty 终端），可通过 --cd 直接进入目标目录
             var git_roots = [
                 path.dirname(path.dirname(bash_path)),
@@ -192,75 +260,94 @@ class MyOs{
             ];
             for(var g = 0; g < git_roots.length; g++){
                 var git_bash_exe = path.join(git_roots[g], 'git-bash.exe');
+                if(!fs.existsSync(git_bash_exe)){
+                    continue;
+                }
                 try{
-                    if(fs.existsSync(git_bash_exe)){
-                        var gb_child = spawn(git_bash_exe, ['--cd=' + (cwd || process.env.USERPROFILE || '')], {
-                            detached: true,
-                            stdio: 'ignore',
-                            windowsHide: false,
-                        });
-                        gb_child.on('error', function(error){
-                            MyLog.Error('[bash] open git-bash fail: ' + error.toString());
-                        });
-                        gb_child.unref();
-                        return;
-                    }
-                }catch(e){}
+                    await MyOs._SpawnDetached(git_bash_exe, ['--cd=' + (cwd || process.env.USERPROFILE || '')], {
+                        windowsHide: false,
+                    });
+                    return;
+                }catch(e){
+                    var gb_msg = 'git-bash: ' + e.message;
+                    win_errors.push(gb_msg);
+                    MyLog.Error('[bash] open git-bash fail: ' + gb_msg);
+                }
             }
             // 没有 git-bash.exe 时直接启动 bash.exe（继承 cwd）
-            var child = spawn(bash_path, ['-i'], {
-                cwd: cwd || undefined,
-                detached: true,
-                stdio: 'ignore',
-                windowsHide: false,
-            });
-            child.on('error', function(error){
-                MyLog.Error('[bash] open bash fail: ' + error.toString());
-            });
-            child.unref();
-            return;
+            try{
+                await MyOs._SpawnDetached(bash_path, ['-i'], {
+                    cwd: cwd || undefined,
+                    windowsHide: false,
+                });
+                return;
+            }catch(e){
+                var bash_msg = bash_path + ': ' + e.message;
+                win_errors.push(bash_msg);
+                MyLog.Error('[bash] open bash fail: ' + bash_msg);
+            }
+            throw new Error(win_errors.length > 0 ? win_errors.join('; ') : '未找到可用的 bash');
         }
 
         if(process.platform === 'darwin'){
             var terminal = fs.existsSync('/Applications/iTerm.app') ? 'iTerm' : 'Terminal';
-            var mac_child = spawn('open', ['-a', terminal, cwd || process.env.HOME || '/'], {
-                detached: true,
-                stdio: 'ignore',
-            });
-            mac_child.on('error', function(error){
-                MyLog.Error('[bash] open terminal fail: ' + error.toString());
-            });
-            mac_child.unref();
-            return;
+            try{
+                await MyOs._SpawnDetached('open', ['-a', terminal, cwd || process.env.HOME || '/']);
+                return;
+            }catch(e){
+                MyLog.Error('[bash] open terminal fail: ' + e.message);
+                throw e;
+            }
         }
 
-        // Linux：依次尝试常见终端模拟器
+        // Linux：依次尝试常见终端模拟器（包含 UOS/Deepin 的 deepin-terminal）
         var linux_cwd = cwd || process.env.HOME || '/';
         var terminals = [
-            {cmd: 'x-terminal-emulator', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'deepin-terminal', args: ['-w', linux_cwd]},
             {cmd: 'gnome-terminal', args: ['--working-directory=' + linux_cwd]},
             {cmd: 'konsole', args: ['--workdir', linux_cwd]},
             {cmd: 'xfce4-terminal', args: ['--working-directory=' + linux_cwd]},
             {cmd: 'mate-terminal', args: ['--working-directory=' + linux_cwd]},
             {cmd: 'tilix', args: ['--working-directory=' + linux_cwd]},
-            {cmd: 'xterm', args: ['-e', 'bash'], cwd: linux_cwd},
+            {cmd: 'qterminal', args: ['--workdir', linux_cwd]},
+            {cmd: 'lxterminal', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'terminator', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'ptyxis', args: ['--new-window', '--working-directory', linux_cwd]},
+            {cmd: 'kitty', args: ['--directory', linux_cwd]},
+            {cmd: 'alacritty', args: ['--working-directory', linux_cwd]},
+            {cmd: 'urxvt', args: ['-cd', linux_cwd]},
+            {cmd: 'elementary-terminal', args: ['-w', linux_cwd]},
+            // x-terminal-emulator 在不同发行版指向不同终端，按常见参数依次尝试
+            {cmd: 'x-terminal-emulator', args: ['--working-directory=' + linux_cwd]},
+            {cmd: 'x-terminal-emulator', args: ['-w', linux_cwd]},
+            {cmd: 'x-terminal-emulator', args: ['-e', bash_path], cwd: linux_cwd},
+            {cmd: 'xterm', args: ['-e', bash_path], cwd: linux_cwd},
         ];
+        var linux_errors = [];
+        var tried_cmds = {};
         for(var i = 0; i < terminals.length; i++){
-            if(!MyOs._CommandExists(terminals[i].cmd)){
+            var term = terminals[i];
+            if(!MyOs._CommandExists(term.cmd)){
                 continue;
             }
-            var term_child = spawn(terminals[i].cmd, terminals[i].args, {
-                cwd: terminals[i].cwd || undefined,
-                detached: true,
-                stdio: 'ignore',
-            });
-            term_child.on('error', function(error){
-                MyLog.Error('[bash] open terminal fail: ' + error.toString());
-            });
-            term_child.unref();
-            return;
+            tried_cmds[term.cmd] = true;
+            try{
+                await MyOs._SpawnDetached(term.cmd, term.args, {
+                    cwd: term.cwd || undefined,
+                });
+                MyLog.Info('[bash] opened terminal: ' + term.cmd + ' ' + term.args.join(' '));
+                return;
+            }catch(e){
+                var err_msg = term.cmd + ' ' + term.args.join(' ') + ' -> ' + e.message;
+                linux_errors.push(err_msg);
+                MyLog.Error('[bash] open terminal fail: ' + err_msg);
+            }
         }
-        throw new Error('未找到可用的终端程序');
+        var tried_list = Object.keys(tried_cmds);
+        if(tried_list.length === 0){
+            throw new Error('未找到可用的终端程序（已检测 deepin-terminal/gnome-terminal/konsole/xfce4-terminal/x-terminal-emulator/xterm 等常见终端）');
+        }
+        throw new Error('终端启动失败（已尝试: ' + tried_list.join(', ') + '）: ' + linux_errors.join('; '));
     }
 
     /**
