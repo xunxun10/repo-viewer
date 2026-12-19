@@ -43,7 +43,7 @@ function show_help() {
     echo "  incr label  仅生成 dist.files.md5 标签文件"
     echo "  clean     清理 dist 目录下的构建产物"
     echo "  push      将本地多个 commit squash 后推送到远程"
-    echo "  release   读取 package.json 版本号，检查工作区和 change_log 后创建并推送 tag，触发 GitHub Actions 自动发布 Release"
+    echo "  release   读取 package.json 版本号，检查工作区、分支同步和 change_log 后创建并推送 tag，触发 GitHub Actions 自动发布 Release"
     echo "  help      显示此帮助信息"
 }
 
@@ -74,7 +74,12 @@ function incr_version() {
 
     # 在 change_log.txt 末尾追加空行和新版本信息
     local changelog="$S_DIR/change_log.txt"
-    echo "" >> "$changelog"
+    if [ -s "$changelog" ] && [ -n "$(tail -c 1 "$changelog")" ]; then
+        echo "" >> "$changelog"
+    fi
+    if [ -s "$changelog" ] && [ -n "$(tail -n 1 "$changelog")" ]; then
+        echo "" >> "$changelog"
+    fi
     echo "$new_ver" >> "$changelog"
     Info "已更新 $changelog"
     _elapsed $t_start
@@ -378,6 +383,35 @@ function release(){
     if [ -n "$dirty" ]; then
         Error "工作区存在未提交的改动，请先提交或清理后再发布"
         echo "$dirty"
+        exit 1
+    fi
+
+    local branch
+    branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+    CheckOption "获取当前分支失败"
+    if [ "$branch" == "HEAD" ]; then
+        Error "当前处于 detached HEAD 状态，请先切换到分支后再发布"
+        exit 1
+    fi
+    local upstream
+    if ! upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null); then
+        Error "当前分支没有上游分支，请先设置 upstream 并执行 ./dev.sh push"
+        exit 1
+    fi
+    Info "当前分支: $branch（上游: $upstream）"
+    git fetch origin
+    CheckOption "git fetch 失败"
+    local ahead behind
+    ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null)
+    CheckOption "统计未推送提交失败"
+    behind=$(git rev-list --count 'HEAD..@{u}' 2>/dev/null)
+    CheckOption "统计远程领先提交失败"
+    if [ "$ahead" -ne 0 ]; then
+        Error "当前分支有 ${ahead} 个未推送提交，请先执行 ./dev.sh push"
+        exit 1
+    fi
+    if [ "$behind" -ne 0 ]; then
+        Error "当前分支落后远程 ${behind} 个提交，请先拉取并同步后再发布"
         exit 1
     fi
 

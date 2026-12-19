@@ -150,11 +150,18 @@ jobs:
             exit 1
           fi
           cp dist.files.md5.txt "$label_asset"
-          zips=(
-            dist/repo-viewer-linux-arm64-${VERSION}.zip
-            dist/repo-viewer-linux-arm64-${VERSION}.zip.*
-            dist/repo-viewer.${VERSION}.linux-arm64.incr.zip
-          )
+          zips=()
+          for f in dist/repo-viewer-linux-arm64-${VERSION}.zip dist/repo-viewer-linux-arm64-${VERSION}.zip.*; do
+            if [ -f "$f" ]; then
+              zips+=("$f")
+            fi
+          done
+          incr_zip="dist/repo-viewer.${VERSION}.linux-arm64.incr.zip"
+          if [ -f "$incr_zip" ]; then
+            zips+=("$incr_zip")
+          else
+            echo "未找到增量包 ${incr_zip}，仅发布完整包"
+          fi
           if [ ${#zips[@]} -eq 0 ]; then
             echo "未找到可发布的构建产物" >&2
             exit 1
