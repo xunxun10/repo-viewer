@@ -43,6 +43,7 @@ function show_help() {
     echo "  incr label  仅生成 dist.files.md5 标签文件"
     echo "  clean     清理 dist 目录下的构建产物"
     echo "  push      将本地多个 commit squash 后推送到远程"
+    echo "  release   读取 package.json 版本号，检查工作区和 change_log 后创建并推送 tag，触发 GitHub Actions 自动发布 Release"
     echo "  help      显示此帮助信息"
 }
 
@@ -148,6 +149,14 @@ function _zip_pack(){
     return 0
 }
 
+# 生成目录内文件 md5 标签，失败时返回非 0
+# $1=目标目录 $2=标签文件
+function _md5_label(){
+    local dir=$1
+    local out=$2
+    ( set -o pipefail; find "$dir" -type f -print0 | xargs -0 -r md5sum | sort ) > "$out"
+}
+
 function pack(){
     local t_start=$(date +%s)
     local version=$(grep 'version' $S_DIR/package.json | awk -F '"' '{print $4}')
@@ -168,6 +177,9 @@ function pack(){
         npm run dist;
         CheckOption "npm run dist 执行失败";
 
+        # 打包前删除 asar 解包目录（如 dist/win-unpacked/resources/app.asar.unpacked）
+        rm -rf "$S_DIR/dist/win-unpacked/resources/app.asar.unpacked"
+
         cd $S_DIR/dist;
 
         Info "开始将 win-unpacked 打包为 repo-viewer-win32-x64-$version.zip（按 ${split_size} 分片） ...";
@@ -182,6 +194,9 @@ function pack(){
         Info "开始执行 npm run arm 打包命令 ...";
         npm run arm;
         CheckOption "npm run arm 执行失败";
+
+        # 打包前删除 asar 解包目录（如 dist/linux-arm64-unpacked/resources/app.asar.unpacked）
+        rm -rf "$S_DIR/dist/linux-arm64-unpacked/resources/app.asar.unpacked"
 
         Info "开始将 linux-arm64-unpacked 打包为 repo-viewer-linux-arm64-$version.zip（按 ${split_size} 分片） ...";
         cd $S_DIR/dist && rm -rf *.AppImage *.tar.gz *.zip *.zip.[0-9][0-9][0-9] *.z[0-9][0-9] repo-viewer-linux-arm64;
@@ -217,9 +232,24 @@ function incr(){
     local version=$(grep 'version' $S_DIR/package.json | awk -F '"' '{print $4}')
 
     cd $S_DIR;
+    if [ ! -d "./$dist_dir" ]; then
+         Error "构建目录不存在: ./$dist_dir，请先执行构建";
+         exit 1
+    fi
     if [ -n "$label_flag" ]; then
-         find ./$dist_dir/ -type f | xargs md5sum | sort > "$label_file"
+         _md5_label "./$dist_dir/" "$label_file";
+         CheckOption "生成标签文件失败";
          Info "已生成标签文件: $label_file";
+         _elapsed $t_start
+         return 0
+    fi
+
+    # 首次没有标签文件时先生成标签作为基线，跳过本次增量包
+    if [ ! -f "$label_file" ]; then
+         Info "标签文件不存在，先生成标签文件: $label_file";
+         _md5_label "./$dist_dir/" "$label_file";
+         CheckOption "生成标签文件失败";
+         Info "已生成标签文件，本次跳过增量包";
          _elapsed $t_start
          return 0
     fi
@@ -326,6 +356,70 @@ function push(){
     _elapsed $t_start
 }
 
+function release(){
+    local t_start=$(date +%s)
+
+    cd "$S_DIR" || exit 1
+
+    local version=$(grep '"version"' "$PKG" | head -1 | awk -F '"' '{print $4}')
+    if [ -z "$version" ]; then
+        Error "无法读取版本号"
+        exit 1
+    fi
+    if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        Error "版本号格式不支持: $version（期望 x.y.z）"
+        exit 1
+    fi
+    Info "发布版本: $version"
+
+    local dirty
+    dirty=$(git status --porcelain)
+    CheckOption "git status 执行失败"
+    if [ -n "$dirty" ]; then
+        Error "工作区存在未提交的改动，请先提交或清理后再发布"
+        echo "$dirty"
+        exit 1
+    fi
+
+    local changelog="$S_DIR/change_log.txt"
+    if [ ! -f "$changelog" ]; then
+        Error "未找到变更日志: $changelog"
+        exit 1
+    fi
+    if ! awk -v ver="$version" '{ line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t\r]+$/, "", line); sub(/:$/, "", line); if (line == ver) found=1 } END { exit !found }' "$changelog"; then
+        Error "change_log.txt 中未找到版本 ${version} 的变更记录，请先补充后再发布"
+        exit 1
+    fi
+
+    if git rev-parse -q --verify "refs/tags/$version" >/dev/null 2>&1; then
+        Error "本地已存在 tag: $version"
+        exit 1
+    fi
+    local remote_tag
+    if ! remote_tag=$(git ls-remote --tags origin "refs/tags/$version"); then
+        Error "查询远程 tag 失败，请检查网络或远程仓库配置"
+        exit 1
+    fi
+    if [ -n "$remote_tag" ]; then
+        Error "远程已存在 tag: $version"
+        exit 1
+    fi
+
+    Info "创建 tag: $version"
+    git tag "$version"
+    CheckOption "创建 tag 失败"
+
+    Info "推送 tag 到远程并触发 GitHub Actions 自动发布..."
+    if ! git push origin "refs/tags/$version"; then
+        Error "推送 tag 失败，已删除本地 tag: $version"
+        git tag -d "$version" >/dev/null 2>&1
+        exit 1
+    fi
+
+    Info "已推送 tag ${version}，请前往 GitHub Actions 查看构建和 Release 发布进度"
+    _elapsed $t_start
+}
+
 function chg(){
     local t_start=$(date +%s)
     local t_stamp=$(date '+%Y-%m-%d %H:%M:%S')
@@ -424,6 +518,9 @@ case "$1" in
         ;;
     push)
         push
+        ;;
+    release)
+        release
         ;;
     help|--help|-h)
         show_help

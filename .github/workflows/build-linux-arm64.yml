@@ -1,0 +1,201 @@
+name: Build Linux ARM64
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Restore incremental label from previous release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          label_asset="repo-viewer-linux-arm64.files.md5.txt"
+          prev_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease == false and .tag_name != env.GITHUB_REF_NAME)] | sort_by(.published_at // "") | reverse | .[0].tag_name // empty')
+          if [ -z "$prev_tag" ]; then
+            echo "未找到上一个正式 Release，跳过增量基线恢复"
+            exit 0
+          fi
+          tmp_dir="${RUNNER_TEMP}/prev-label"
+          rm -rf "$tmp_dir"
+          mkdir -p "$tmp_dir"
+          if gh release download "$prev_tag" --repo "$GITHUB_REPOSITORY" --pattern "$label_asset" --dir "$tmp_dir" --clobber; then
+            cp "$tmp_dir/$label_asset" dist.files.md5.txt
+            echo "已从 Release ${prev_tag} 恢复增量标签"
+          else
+            echo "Release ${prev_tag} 中没有 ${label_asset}，跳过增量基线恢复"
+          fi
+
+      - name: Build package
+        run: bash dev.sh pack
+
+      - name: Check sqlite3 prebuilt compatibility
+        run: |
+          set -euo pipefail
+          sqlite_node="node_modules/sqlite3/lib/binding/napi-v6-linux-glibc-arm64/node_sqlite3.node"
+          if [ ! -f "$sqlite_node" ]; then
+            echo "未找到 sqlite3 预编译模块: $sqlite_node，可能已回退源码编译" >&2
+            find node_modules/sqlite3 -name 'node_sqlite3.node' >&2 || true
+            exit 1
+          fi
+          if [ -f node_modules/sqlite3/build/Release/node_sqlite3.node ]; then
+            echo "检测到 sqlite3 源码编译产物 build/Release/node_sqlite3.node，预期应使用预编译模块" >&2
+            exit 1
+          fi
+          if [ ! -f dist/linux-arm64-unpacked/resources/app.asar ]; then
+            echo "未找到打包产物 dist/linux-arm64-unpacked/resources/app.asar" >&2
+            exit 1
+          fi
+          asar_list_file="${RUNNER_TEMP}/asar-list.txt"
+          node_modules/.bin/asar list dist/linux-arm64-unpacked/resources/app.asar > "$asar_list_file"
+          if ! grep -qE 'napi-v6-linux-glibc-arm64[\\/]node_sqlite3\.node' "$asar_list_file"; then
+            echo "打包产物 app.asar 中未找到 sqlite3 预编译模块" >&2
+            exit 1
+          fi
+          max_glibc=$(grep -aoE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' "$sqlite_node" | sed 's/^GLIBC_//' | sort -V | tail -n 1 || true)
+          echo "sqlite3 node_sqlite3.node 最高 GLIBC 版本: ${max_glibc:-unknown}"
+          if [ -z "$max_glibc" ]; then
+            echo "无法解析 sqlite3 模块的 GLIBC 版本" >&2
+            exit 1
+          fi
+          if ! dpkg --compare-versions "$max_glibc" le "2.28"; then
+            echo "sqlite3 模块需要 GLIBC ${max_glibc}，高于 UOS 目标上限 2.28" >&2
+            exit 1
+          fi
+
+      - name: Refresh incremental label
+        if: startsWith(github.ref, 'refs/tags/')
+        run: bash dev.sh incr label
+
+      - name: Get version
+        id: version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-arm64-package
+          if-no-files-found: error
+          path: |
+            dist/repo-viewer-linux-arm64-${{ steps.version.outputs.version }}.zip
+            dist/repo-viewer-linux-arm64-${{ steps.version.outputs.version }}.zip.*
+            dist/repo-viewer.${{ steps.version.outputs.version }}.linux-arm64.incr.zip
+            dist.files.md5.txt
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build-linux-arm64
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+
+      - name: Download artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-arm64-package
+          path: .
+
+      - name: Get version
+        id: version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES_FILE: ${{ runner.temp }}/release_notes.md
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          label_asset="repo-viewer-linux-arm64.files.md5.txt"
+          if [ ! -s dist.files.md5.txt ]; then
+            echo "未找到增量标签文件 dist.files.md5.txt" >&2
+            exit 1
+          fi
+          cp dist.files.md5.txt "$label_asset"
+          zips=(
+            dist/repo-viewer-linux-arm64-${VERSION}.zip
+            dist/repo-viewer-linux-arm64-${VERSION}.zip.*
+            dist/repo-viewer.${VERSION}.linux-arm64.incr.zip
+          )
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "未找到可发布的构建产物" >&2
+            exit 1
+          fi
+          files=("${zips[@]}" "$label_asset")
+          notes_file="${NOTES_FILE}"
+          node <<'EOF'
+          const fs = require('fs');
+          const version = process.env.VERSION.replace(/^v/, '');
+          const lines = fs.readFileSync('change_log.txt', 'utf8').split(/\r?\n/);
+          const verRe = /^\s*(\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?):?\s*$/;
+          const out = [];
+          let inSection = false;
+          let found = false;
+          for (const line of lines) {
+            const m = line.match(verRe);
+            if (m) {
+              inSection = m[1] === version;
+              if (inSection) found = true;
+              continue;
+            }
+            if (inSection) out.push(line);
+          }
+          while (out.length && !out[0].trim()) out.shift();
+          while (out.length && !out[out.length - 1].trim()) out.pop();
+          fs.writeFileSync(process.env.NOTES_FILE, found && out.length ? out.join('\n') + '\n' : '');
+          EOF
+          tag="${GITHUB_REF_NAME}"
+          if [ -s "$notes_file" ]; then
+            has_notes=1
+          else
+            has_notes=0
+            echo "未在 change_log.txt 找到版本 ${VERSION} 的变更说明" >&2
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            if [ "$has_notes" -eq 1 ]; then
+              gh release edit "$tag" --notes-file "$notes_file"
+            fi
+          elif [ "$has_notes" -eq 1 ]; then
+            gh release create "$tag" "${files[@]}" --title "$tag" --notes-file "$notes_file"
+          else
+            gh release create "$tag" "${files[@]}" --title "$tag" --generate-notes
+          fi
