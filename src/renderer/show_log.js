@@ -14,6 +14,18 @@ var _log_commit_files_loading = {};
 // （用户可能在日志返回前切换了目录/文件）。
 var _log_dialog_path = '';
 
+// 清除指定容器内因双击等操作产生的文字选中状态
+function _ClearTextSelectionIn(selector){
+    var sel = window.getSelection ? window.getSelection() : null;
+    if(!sel || sel.isCollapsed){
+        return;
+    }
+    var root = document.querySelector(selector);
+    if(root && sel.anchorNode && root.contains(sel.anchorNode)){
+        sel.removeAllRanges();
+    }
+}
+
 // 将包含{revision, author, date, msg}的数组转换为html字符串
 // path: 本次日志数据对应的请求路径，缺省时取当前选择路径
 function ShowLogDialog(v, path){
@@ -60,6 +72,10 @@ function ShowLogDialog(v, path){
         if(e.button != 0){
             return;
         }
+        // 双击时阻止选中文字（保留按住左键拖动选择文字复制）
+        if(e.detail > 1){
+            e.preventDefault();
+        }
         var cur = $(this);
         if(e.shiftKey){
             // 避免 shift 选择提交区间时顺带选中页面文字
@@ -97,6 +113,12 @@ function ShowLogDialog(v, path){
 
             _last_shift_click = cur;
         }
+    });
+
+    // 双击提交记录不选中文字（兜底清除浏览器可能产生的选词）
+    $("#log-item-tbody").on('dblclick', ".log-item-row", function(e){
+        e.preventDefault();
+        _ClearTextSelectionIn('#log-item-container');
     });
 
     $("#copy-log-btn").off('click').on('click', function(){
@@ -446,8 +468,16 @@ function _RenderLogFiles(indexs){
         html += `<div class='log-file-loading'>Loading changed files...</div>`;
     }
     $('#log-file-container').html(html);
+    // 双击文件条目不选中文字（保留按住左键拖动选择文字复制）
+    $("#log-file-container").off('mousedown', '.log-file-item').on('mousedown', '.log-file-item', function(e){
+        if(e.button === 0 && e.detail > 1){
+            e.preventDefault();
+        }
+    });
     // 双击文件获取文件变更内容（只绑定当前日志弹框内的文件条目）
-    $("#log-file-container .log-file-item").dblclick(function(){
+    $("#log-file-container .log-file-item").off('dblclick').on('dblclick', function(e){
+        e.preventDefault();
+        _ClearTextSelectionIn('#log-file-container');
         var file_idx = parseInt($(this).attr('data-log-file-idx'), 10);
         var file_info = isNaN(file_idx) ? null : files[file_idx];
         var path = file_info ? file_info.path : $(this).find('.log-file-path').text();

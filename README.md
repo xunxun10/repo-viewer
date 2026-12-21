@@ -9,7 +9,7 @@
 像文件管理器一样浏览代码、提交历史与文件差异。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.4-green.svg)](https://github.com/xunxun10/repo-viewer/releases)
+[![Version](https://img.shields.io/badge/version-0.6.7-green.svg)](https://github.com/xunxun10/repo-viewer/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-9cf.svg)](#下载与安装)
 
 </div>

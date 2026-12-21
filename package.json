@@ -1,6 +1,6 @@
 {
   "name": "repo-viewer",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "源码仓库浏览器",
   "main": "main.js",
   "scripts": {

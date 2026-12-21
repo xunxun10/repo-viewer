@@ -72,6 +72,13 @@ function incr_version() {
     sed -i "s/\"version\": \"$ver\"/\"version\": \"$new_ver\"/" "$PKG"
     Info "版本号: $ver -> $new_ver"
 
+    # 同步更新 README 中的版本徽章（如 shields.io/badge/version-x.y.z）
+    local readme="$S_DIR/README.md"
+    if [ -f "$readme" ] && grep -qE 'shields\.io/badge/version-[0-9]+\.[0-9]+\.[0-9]+' "$readme"; then
+        sed -i -E "s#(shields\.io/badge/version-)[0-9]+\.[0-9]+\.[0-9]+#\1${new_ver}#g" "$readme"
+        Info "已更新 $readme 版本号"
+    fi
+
     # 在 change_log.txt 末尾追加空行和新版本信息
     local changelog="$S_DIR/change_log.txt"
     if [ -s "$changelog" ] && [ -n "$(tail -c 1 "$changelog")" ]; then
