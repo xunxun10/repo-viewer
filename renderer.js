@@ -123,6 +123,9 @@ if(typeof window.electronAPI != 'undefined'){
             "show-commit-files-failed":function(v){
                 OnCommitFilesFailed(v);
             },
+            "show-repo-log-export-result":function(v){
+                OnRepoLogExportResult(v);
+            },
             "refresh-repo-log-failed":function(){
                 $("#refresh-log-btn").prop('disabled', false).text('Refresh');
             },

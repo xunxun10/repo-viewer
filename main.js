@@ -522,6 +522,34 @@ function ShowCacheStatus(){
     }
 }
 
+// 归一化导出相对路径：去掉开头的 /，拒绝包含 .. 的路径，保持目录层级
+function _NormalizeExportRelPath(raw_path){
+    var s = String(raw_path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if(!s){
+        return '';
+    }
+    var segs = s.split('/').filter(function(seg){ return seg !== '' && seg !== '.'; });
+    if(segs.length === 0){
+        return '';
+    }
+    for(var i = 0; i < segs.length; i++){
+        if(segs[i] === '..'){
+            return '';
+        }
+    }
+    return segs.join('/');
+}
+
+// 拼接仓库根地址与仓库根相对路径
+function _JoinRepoUrl(repo_root, file_path){
+    var root = String(repo_root || '').replace(/\/+$/, '');
+    var fp = String(file_path || '');
+    if(!fp.startsWith('/')){
+        fp = '/' + fp;
+    }
+    return root + fp;
+}
+
 // ==================================================== 处理前台过来的消息 ====================================================
 /**
  * 处理前端网页过来的消息
@@ -687,6 +715,11 @@ function HandleWebMsg(event, msg){
                 var local_path = g_sys_params.cur_repo_viewer.Api().GetLocalPath(v);
                 MyOs.OpenDir(local_path);
             },
+            'open-local-dir':function(v){
+                if(v && fs.existsSync(v)){
+                    MyOs.OpenDir(v);
+                }
+            },
             'check-bash':function(v){
                 // 检测 bash / Git Bash 是否可用，前端据此决定是否显示“open bash”菜单
                 var bash_path = MyOs.GetBashPath();
@@ -774,6 +807,93 @@ function HandleWebMsg(event, msg){
                 }catch(e){
                     SendErrorToWeb('获取提交文件列表失败: ' + (e?.message || String(e)));
                     CallWeb('show-commit-files-failed', {path: v.path, revisions: v.revisions});
+                }
+            },
+            "export-repo-log-files":async function(v){
+                // 导出日志弹框当前选中提交范围修改的文件（按仓库相对路径保存到用户选择的目录）
+                v = v || {};
+                var requestId = v.requestId || '';
+                var dialogPath = v.path || '';
+                var version = v.version;
+                var reply = function(payload){
+                    CallWeb('show-repo-log-export-result', Object.assign({
+                        requestId: requestId,
+                        path: dialogPath,
+                        version: version
+                    }, payload));
+                };
+                try{
+                    var api = g_sys_params.cur_repo_viewer && g_sys_params.cur_repo_viewer.Api();
+                    if(!api){
+                        throw new Error('当前没有打开的仓库');
+                    }
+                    if(typeof api.ExportRepoFile !== 'function'){
+                        throw new Error('当前仓库类型不支持导出文件');
+                    }
+                    if(!v.repo_root){
+                        throw new Error('缺少仓库根地址');
+                    }
+                    if(version === undefined || version === null || version === ''){
+                        throw new Error('缺少导出目标版本');
+                    }
+                    var files = Array.isArray(v.files) ? v.files : [];
+                    if(files.length === 0){
+                        throw new Error('没有可导出的文件');
+                    }
+
+                    var dialog_props = ['openDirectory'];
+                    if(process.platform === 'darwin'){
+                        dialog_props.push('createDirectory');
+                    }else if(process.platform === 'win32'){
+                        dialog_props.push('promptToCreate');
+                    }
+                    var dialog_opts = {
+                        title: '选择导出目录',
+                        properties: dialog_props
+                    };
+                    var sel = G_MAIN_WINDOW
+                        ? await dialog.showOpenDialog(G_MAIN_WINDOW, dialog_opts)
+                        : await dialog.showOpenDialog(dialog_opts);
+                    if(sel.canceled || !sel.filePaths || sel.filePaths.length === 0){
+                        reply({status: 'cancelled'});
+                        return;
+                    }
+
+                    var destDir = sel.filePaths[0];
+                    MyFile.MkDir(destDir);
+                    var destRoot = path.resolve(destDir);
+                    var destPrefix = destRoot.endsWith(path.sep) ? destRoot : destRoot + path.sep;
+                    var exported = [];
+                    var failed = [];
+                    for(var i = 0; i < files.length; i++){
+                        var file_item = files[i] || {};
+                        var raw_path = file_item.path ? String(file_item.path) : '';
+                        var rel_path = _NormalizeExportRelPath(raw_path);
+                        if(!rel_path){
+                            failed.push({path: raw_path, error: '非法文件路径'});
+                            continue;
+                        }
+                        var dest_path = path.resolve(destRoot, rel_path.split('/').join(path.sep));
+                        if(!dest_path.startsWith(destPrefix)){
+                            failed.push({path: raw_path, error: '导出路径超出目标目录'});
+                            continue;
+                        }
+                        try{
+                            MyFile.MkDir(path.dirname(dest_path));
+                            await api.ExportRepoFile(_JoinRepoUrl(v.repo_root, raw_path), dest_path, version);
+                            exported.push({path: raw_path, dest: dest_path});
+                        }catch(e){
+                            var err_msg = (e && e.message) ? e.message : String(e);
+                            MyLog.Error('export log file failed: ' + raw_path + ': ' + err_msg);
+                            failed.push({path: raw_path, error: err_msg});
+                        }
+                    }
+                    MyLog.Info('export log files done: version=' + version + ', exported=' + exported.length + ', failed=' + failed.length + ', dest=' + destDir);
+                    reply({status: 'ok', destDir: destDir, exported: exported, failed: failed});
+                }catch(e){
+                    var msg = (e && e.message) ? e.message : String(e);
+                    MyLog.Error('export log files failed: ' + msg);
+                    reply({status: 'error', message: msg});
                 }
             },
             "get-repo-properties":function(v){

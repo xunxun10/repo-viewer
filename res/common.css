@@ -481,6 +481,10 @@ tr,th,td{
     cursor: pointer;
     background-color: var(--color-hover);
 }
+.log-file-item.selected,
+.log-file-item.selected:hover{
+    background-color: var(--color-primary-light);
+}
 .log-file-item.not-diff:hover{
     cursor: default;
 }
@@ -577,6 +581,48 @@ tr,th,td{
     padding: 0 8px;
     color: var(--color-text-muted);
     font-size: 13px;
+}
+
+/* 日志修改文件导出结果弹框 */
+.log-export-summary{
+    line-height: 22px;
+    margin-bottom: 6px;
+}
+.log-export-dest{
+    line-height: 20px;
+    margin: 4px 0;
+    color: var(--color-text-secondary);
+    word-break: break-all;
+}
+.log-export-actions{
+    margin: 10px 0 4px;
+}
+.log-export-section-title{
+    margin-top: 10px;
+    margin-bottom: 4px;
+    font-weight: 600;
+}
+.log-export-list{
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    padding: 4px 8px;
+    background: var(--color-surface);
+}
+.log-export-item{
+    padding: 2px 0;
+    line-height: 18px;
+    word-break: break-all;
+}
+.log-export-path{
+    font-family: "Cascadia Code", "Fira Code", "Consolas", monospace;
+    font-size: 12.5px;
+    margin-right: 8px;
+}
+.log-export-reason{
+    color: var(--color-text-secondary);
+    font-size: 12px;
 }
 
 /* diff信息区域 */

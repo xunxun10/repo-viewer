@@ -14,6 +14,19 @@ var _log_commit_files_loading = {};
 // （用户可能在日志返回前切换了目录/文件）。
 var _log_dialog_path = '';
 
+// 当前文件列表聚合后的文件信息（与界面展示的文件列表一致），供导出使用
+var _log_display_files = [];
+// 当前文件列表是否仍在后台加载
+var _log_files_loading = false;
+// 是否有导出任务进行中，避免重复触发
+var _log_export_busy = false;
+// 导出请求上下文：requestId -> {path, skipped, versionLabel}
+var _log_export_contexts = {};
+// 当前文件列表中选中的文件索引（对应 _log_display_files 下标）
+var _log_selected_file_indices = [];
+// Shift 区间多选时记录的上一次点击文件索引
+var _log_last_file_click_idx = null;
+
 // 清除指定容器内因双击等操作产生的文字选中状态
 function _ClearTextSelectionIn(selector){
     var sel = window.getSelection ? window.getSelection() : null;
@@ -24,6 +37,15 @@ function _ClearTextSelectionIn(selector){
     if(root && sel.anchorNode && root.contains(sel.anchorNode)){
         sel.removeAllRanges();
     }
+}
+
+function _EscapeLogHtml(str){
+    return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
 // 将包含{revision, author, date, msg}的数组转换为html字符串
@@ -53,17 +75,47 @@ function ShowLogDialog(v, path){
     // 重置按需加载状态：git 提交的文件列表在点击提交时再获取
     _log_selected_indexs = [];
     _log_commit_files_loading = {};
+    _log_display_files = [];
+    _log_files_loading = false;
+    _log_selected_file_indices = [];
+    _log_last_file_click_idx = null;
     // 显示修改的文件列表 v.files:[{path, action}]
     html += `<div id='log-file-container'></div>`;
-    // git 仓库支持强制拉取远端更新后刷新提交记录
-    var _op_btns = `<button id='copy-log-btn' class='btn btn-default' title='复制选中的提交记录（Revision | Author | Message）'>Copy</button>` +
+    var _op_btns = `<button id='export-log-btn' class='btn btn-default' title='导出文件列表选中的文件（未选中时导出当前列表全部修改文件）'>Export</button>` +
+        `<button id='copy-log-btn' class='btn btn-default' title='复制选中的提交记录（Revision | Author | Message）'>Copy</button>` +
         `<button id='more-log-btn' class='btn btn-default'><span class=''>More</span></button>`;
+    // git 仓库支持强制拉取远端更新后刷新提交记录
     if(_IsGitRepoView()){
         _op_btns = `<button id='refresh-log-btn' class='btn btn-default' title='强制更新当前分支缓存（fetch + rebase）并重新加载提交记录'>Refresh</button>` + _op_btns;
     }
     html += `<div id='log-operation'>${_op_btns}</div>`;
 
     MyModal.Info(html, `${_log_dialog_path} commit log`);
+
+    if(_log_export_busy){
+        $('#export-log-btn').prop('disabled', true).text('Exporting...');
+    }
+    $('#export-log-btn').off('click').on('click', function(){
+        ExportSelectedLogFiles();
+    });
+
+    // 变更文件列表右键菜单：导出选中的文件
+    if($.contextMenu){
+        $.contextMenu('destroy', "#log-file-container .log-file-item");
+        $.contextMenu({
+            selector: "#log-file-container .log-file-item",
+            items: {
+                exportSelectedFiles: {
+                    name: "export",
+                    callback: function(key, opt){
+                        setTimeout(function(){
+                            ExportSelectedLogFiles();
+                        }, 50);
+                    }
+                }
+            }
+        });
+    }
 
     var _last_shift_click = null;
     // 设置点击事件，可按住shift+鼠标同时选中多条
@@ -278,6 +330,9 @@ function _IsLogPathRelated(p, cur_path, copy_map){
 
 function ShowLogFiles(indexs){
     _log_selected_indexs = indexs.slice();
+    // 切换提交后清空文件选择，避免沿用上一次列表的索引
+    _log_selected_file_indices = [];
+    _log_last_file_click_idx = null;
     // git 提交的文件列表按需加载：收集当前选中行中尚未加载的提交，批量请求一次
     if(_IsGitRepoView()){
         var missing_revisions = [];
@@ -410,6 +465,46 @@ function _AggregateLogFiles(file_entries){
     return groups;
 }
 
+function _UpdateLogFileSelectionUI(){
+    $('#log-file-container .log-file-item').each(function(){
+        var idx = parseInt($(this).attr('data-log-file-idx'), 10);
+        $(this).toggleClass('selected', !isNaN(idx) && _log_selected_file_indices.indexOf(idx) !== -1);
+    });
+}
+
+/**
+ * 文件列表选择：单击单选、Ctrl/⌘ 切换多选、Shift 区间多选
+ * @param {number} idx 文件下标
+ * @param {boolean} ctrlKey 是否按住 Ctrl/⌘
+ * @param {boolean} shiftKey 是否按住 Shift
+ */
+function _SelectLogFileIndex(idx, ctrlKey, shiftKey){
+    if(isNaN(idx)){
+        return;
+    }
+    if(shiftKey && _log_last_file_click_idx !== null){
+        var start = Math.min(_log_last_file_click_idx, idx);
+        var end = Math.max(_log_last_file_click_idx, idx);
+        var selected = [];
+        for(var i = start; i <= end; i++){
+            selected.push(i);
+        }
+        _log_selected_file_indices = selected;
+    }else if(ctrlKey){
+        var pos = _log_selected_file_indices.indexOf(idx);
+        if(pos === -1){
+            _log_selected_file_indices.push(idx);
+        }else{
+            _log_selected_file_indices.splice(pos, 1);
+        }
+        _log_last_file_click_idx = idx;
+    }else{
+        _log_selected_file_indices = [idx];
+        _log_last_file_click_idx = idx;
+    }
+    _UpdateLogFileSelectionUI();
+}
+
 function _RenderLogFiles(indexs){
     var html = '';
     // 聚合所有已加载的files信息
@@ -446,6 +541,9 @@ function _RenderLogFiles(indexs){
     }
     // 同一文件在多个选中提交中重复出现时合并为一条，并保留区间首尾动作用于 diff
     files = _AggregateLogFiles(files);
+    // 记录当前聚合后的文件列表及加载状态，供 Export 使用
+    _log_display_files = files;
+    _log_files_loading = has_loading;
 
     // http://git.mine/svn 仓库在 copy 后会在不同分支保留来源文件，需一并列出并支持 diff
     for(var i = 0; i < files.length; i++){
@@ -468,10 +566,31 @@ function _RenderLogFiles(indexs){
         html += `<div class='log-file-loading'>Loading changed files...</div>`;
     }
     $('#log-file-container').html(html);
-    // 双击文件条目不选中文字（保留按住左键拖动选择文字复制）
+    _UpdateLogFileSelectionUI();
+    // 双击文件条目不选中文字；Ctrl/Shift 多选文件，右键未选中文件时先选中它
     $("#log-file-container").off('mousedown', '.log-file-item').on('mousedown', '.log-file-item', function(e){
         if(e.button === 0 && e.detail > 1){
             e.preventDefault();
+            return;
+        }
+        var idx = parseInt($(this).attr('data-log-file-idx'), 10);
+        if(isNaN(idx)){
+            return;
+        }
+        if(e.button === 2){
+            if(_log_selected_file_indices.indexOf(idx) === -1){
+                _log_selected_file_indices = [idx];
+                _log_last_file_click_idx = idx;
+                _UpdateLogFileSelectionUI();
+            }
+            return;
+        }
+        if(e.button === 0){
+            // Shift 区间多选时阻止浏览器顺带选中页面文字
+            if(e.shiftKey){
+                e.preventDefault();
+            }
+            _SelectLogFileIndex(idx, e.ctrlKey || e.metaKey, e.shiftKey);
         }
     });
     // 双击文件获取文件变更内容（只绑定当前日志弹框内的文件条目）
@@ -511,6 +630,156 @@ function _RenderLogFiles(indexs){
                 copy_src = copy_res.src;
             }
             CallSys('get-repo-file-diff', {path:gv.gv_repo_head+diff_path, begin:begin, end:end, copy_src: copy_src ? gv.gv_repo_head+copy_src : null});
+        }
+    });
+}
+
+/**
+ * 构建导出结果中的明细列表（跳过清单/失败清单）
+ * @param {string} title 列表标题
+ * @param {Array} items 条目列表
+ * @param {string} contentKey 附加说明字段名（skipped 用 reason，failed 用 error）
+ */
+function _BuildLogExportListHtml(title, items, contentKey){
+    if(!items || items.length === 0){
+        return '';
+    }
+    var html = `<div class='log-export-section-title'>${_EscapeLogHtml(title)} (${items.length})</div><div class='log-export-list'>`;
+    for(var i = 0; i < items.length; i++){
+        var item = items[i] || {};
+        html += `<div class='log-export-item'><span class='log-export-path'>${_EscapeLogHtml(item.path || '')}</span>`;
+        if(item[contentKey]){
+            html += `<span class='log-export-reason'>${_EscapeLogHtml(item[contentKey])}</span>`;
+        }
+        html += `</div>`;
+    }
+    html += `</div>`;
+    return html;
+}
+
+/**
+ * 导出日志弹框当前选中提交范围（当前文件列表聚合结果）修改的文件
+ * 删除、目录、仅属性变更的文件跳过并在完成后提示
+ */
+function ExportSelectedLogFiles(){
+    if(_log_export_busy){
+        return;
+    }
+    if(!_log_selected_indexs || _log_selected_indexs.length === 0){
+        Info('no commit selected');
+        MyModal.Toast('请先选择提交记录');
+        return;
+    }
+    if(_log_files_loading){
+        MyModal.Toast('文件列表仍在加载，请稍候');
+        return;
+    }
+    var selected_versions = gv.gv_selected_log_version || [];
+    var version = selected_versions[1];
+    if(version === undefined || version === null || version === ''){
+        MyModal.Toast('未找到对应的提交版本');
+        return;
+    }
+    var files = _log_display_files || [];
+    var export_files = [];
+    var skipped = [];
+    // 文件列表有选中项时只导出选中文件；未选中时导出整个当前文件列表
+    var use_selected = _log_selected_file_indices.length > 0;
+    for(var i = 0; i < files.length; i++){
+        if(use_selected && _log_selected_file_indices.indexOf(i) === -1){
+            continue;
+        }
+        var f = files[i] || {};
+        var path = f.path || '';
+        if(!path){
+            continue;
+        }
+        if(f.kind === 'dir'){
+            skipped.push({path: path, reason: '目录'});
+            continue;
+        }
+        var action = String(f.action || '');
+        if(action === 'D' || action === 'A/D' || f.deleted_in_range){
+            skipped.push({path: path, reason: '已删除'});
+            continue;
+        }
+        if(f.text_mods == 'false'){
+            skipped.push({path: path, reason: '仅属性变更'});
+            continue;
+        }
+        export_files.push({path: path});
+    }
+    if(export_files.length === 0){
+        var empty_html = `<div class='log-export-summary'>没有可导出的文件。</div>` +
+            _BuildLogExportListHtml('跳过清单', skipped, 'reason');
+        MyModal.Alert(empty_html, null, '760px', 'auto', '导出文件');
+        return;
+    }
+    if(!gv.gv_repo_head){
+        MyModal.Toast('未找到仓库根地址');
+        return;
+    }
+
+    var requestId = 'logexport_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
+    var begin = selected_versions[0];
+    _log_export_contexts[requestId] = {
+        path: _log_dialog_path,
+        skipped: skipped,
+        versionLabel: (begin == version) ? String(version) : `${begin} .. ${version}`
+    };
+    _log_export_busy = true;
+    $('#export-log-btn').prop('disabled', true).text('Exporting...');
+    CallSys('export-repo-log-files', {
+        requestId: requestId,
+        path: _log_dialog_path,
+        repo_root: gv.gv_repo_head,
+        version: version,
+        files: export_files
+    });
+}
+
+/**
+ * 处理后台返回的日志文件导出结果
+ * @param {Object} v {requestId, path, version, status, destDir, exported, failed, message}
+ */
+function OnRepoLogExportResult(v){
+    v = v || {};
+    var requestId = v.requestId || '';
+    var ctx = _log_export_contexts[requestId] || {skipped: [], versionLabel: ''};
+    delete _log_export_contexts[requestId];
+    _log_export_busy = false;
+    var $btn = $('#export-log-btn');
+    if($btn.length){
+        $btn.prop('disabled', false).text('Export');
+    }
+    if(v.status === 'cancelled'){
+        Info('export cancelled');
+        return;
+    }
+    if(v.status === 'error'){
+        MyModal.Alert('导出失败: ' + _EscapeLogHtml(v.message || '未知错误'), null, '700px', 'auto', '导出失败');
+        return;
+    }
+    if(v.status !== 'ok'){
+        return;
+    }
+
+    var exported = v.exported || [];
+    var failed = v.failed || [];
+    var skipped = ctx.skipped || [];
+    var html = `<div class='log-export-summary'>导出完成：成功 ${exported.length} 个文件，失败 ${failed.length} 个，跳过 ${skipped.length} 个。</div>`;
+    if(ctx.versionLabel){
+        html += `<div class='log-export-dest'>提交版本: ${_EscapeLogHtml(ctx.versionLabel)}</div>`;
+    }
+    html += `<div class='log-export-dest'>目标目录: ${_EscapeLogHtml(v.destDir || '')}</div>`;
+    html += `<div class='log-export-actions'><a href='javascript:void(0)' class='btn btn-default btn-sm log-export-open-dir'>打开导出目录</a></div>`;
+    html += _BuildLogExportListHtml('失败清单', failed, 'error');
+    html += _BuildLogExportListHtml('跳过清单', skipped, 'reason');
+    var dest_dir = v.destDir || '';
+    MyModal.Alert(html, null, '760px', 'auto', '导出结果');
+    $('#my-alert-content .log-export-open-dir').off('click').on('click', function(){
+        if(dest_dir){
+            CallSys('open-local-dir', dest_dir);
         }
     });
 }
