@@ -6,16 +6,38 @@
 
 **开源免费的 SVN / Git 源码仓库浏览工具**
 
-像文件管理器一样浏览代码、提交历史与文件差异。
+像文件管理器一样浏览代码、提交历史与文件差异；支持 Windows 与 Linux ARM64（UOS / deepin）。
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.7-green.svg)](https://github.com/xunxun10/repo-viewer/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-9cf.svg)](#下载与安装)
+[![Version](https://img.shields.io/badge/version-0.6.8-green.svg)](https://github.com/xunxun10/repo-viewer/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20(UOS%2Fdeepin%20ARM)-9cf.svg)](#下载与安装)
+[![Electron](https://img.shields.io/badge/Electron-22-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Stars](https://img.shields.io/github/stars/xunxun10/repo-viewer?style=social)](https://github.com/xunxun10/repo-viewer/stargazers)
+
+<p>
+  <a href="#-为什么选-repoviewer">为什么选</a> ·
+  <a href="#-界面预览">界面预览</a> ·
+  <a href="#功能">功能</a> ·
+  <a href="#下载与安装">下载与安装</a> ·
+  <a href="#使用">使用</a> ·
+  <a href="#编译">编译</a> ·
+  <a href="#许可证">许可证</a>
+</p>
 
 </div>
 
+***
+
+## 🎯 为什么选 RepoViewer
+
+- **适合谁**：需要浏览 SVN / Git 仓库的开发者，尤其是 UOS / deepin ARM64 与 Windows 桌面用户。
+- **补什么缺口**：很多轻量客户端只支持 Git 或只能看单文件；RepoViewer 同时支持 SVN 与 Git，把目录树、提交历史、差异对比、分支比较和跨仓库搜索集成在一个应用里。
+- **立即下载**：前往 [Releases](https://github.com/xunxun10/repo-viewer/releases) 下载 `repo-viewer-linux-arm64-*.zip` 或 `repo-viewer-win32-x64-*.zip`，解压后直接运行。
+
+## 🖼️ 界面预览
+
 <p align="center">
-  <img src="res/img/demo.jpg" alt="RepoViewer 界面预览" width="880" />
+  <img src="res/img/demo.gif" alt="RepoViewer 演示：SSH 访问仓库、查看提交历史与差异对比" width="900" />
 </p>
 
 ## 简介

@@ -172,19 +172,128 @@ class GitCommandApi {
     }
 
     /**
-     * 获取远程仓库的默认分支名
+     * 获取远程仓库的默认分支名（兼容 main / master 等）
      */
     async _GetDefaultBranch() {
         // 先确保仓库已存在且有远程引用
         if (fs.existsSync(this.repo_path)) {
             try {
-                process.chdir(this.repo_path);
                 const headRef = await this._GetGitCommandResult(`symbolic-ref refs/remotes/origin/HEAD`, this.repo_path, false);
-                const branch = headRef.trim().replace('refs/remotes/origin/', '');
+                const branch = headRef.trim().replace(/^refs\/remotes\/origin\//, '');
                 if (branch) return branch;
+            } catch {}
+            // origin/HEAD 不存在时，直接向远端查询默认分支
+            try {
+                const res = await this._GetGitCommandResult(`ls-remote --symref origin HEAD`, this.repo_path, false);
+                const m = String(res).match(/ref:\s*refs\/heads\/([^\s]+)\s+HEAD/);
+                if (m && m[1]) return m[1];
+            } catch {}
+            // 最后从远端分支引用中兜底判断（优先 main，其次 master）
+            try {
+                const res = await this._GetGitCommandResult(`branch -r`, this.repo_path, false);
+                const names = String(res).split(/\r?\n/)
+                    .map(l => l.trim())
+                    .filter(l => l && !/^origin\/HEAD(\s|$)/.test(l) && l.indexOf('->') === -1)
+                    .map(l => l.replace(/^origin\//, ''));
+                if (names.includes('main')) return 'main';
+                if (names.includes('master')) return 'master';
             } catch {}
         }
         return 'master';
+    }
+
+    /**
+     * 判断远端分支是否存在
+     * @param {string} branch 分支名
+     */
+    async _RemoteBranchExists(branch) {
+        if (!branch) return false;
+        try {
+            const res = await this._GetGitCommandResult(`rev-parse --verify --quiet refs/remotes/origin/${branch}`, this.repo_path, false);
+            return !!String(res).trim();
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /**
+     * 判断本地分支是否存在
+     * @param {string} branch 分支名
+     */
+    async _LocalBranchExists(branch) {
+        if (!branch) return false;
+        try {
+            const res = await this._GetGitCommandResult(`rev-parse --verify --quiet refs/heads/${branch}`, this.repo_path, false);
+            return !!String(res).trim();
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /**
+     * 获取当前本地检出的分支名，detached HEAD 时返回空字符串
+     */
+    async _GetCurrentBranch() {
+        try {
+            // 使用完整 HEAD 引用并自行去掉 refs/heads/ 前缀；
+            // rev-parse --abbrev-ref / symbolic-ref --short 在分支与 tag 同名时会返回 heads/xxx
+            const headRef = (await this._GetGitCommandResult(`symbolic-ref -q HEAD`, this.repo_path, false)).trim();
+            return headRef.startsWith('refs/heads/') ? headRef.substring('refs/heads/'.length) : '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    /**
+     * 解析本次请求实际使用的分支：
+     * - 未指定分支时使用仓库实际默认分支（main / master 等）
+     * - 默认主线 URL 中的 main / master 在仓库中不存在时，回退到实际默认分支，兼容新旧地址
+     * @param {string} branch_type 分支类型：master(默认主线)/branches/tags
+     * @param {string} branch 分支名，可能为空
+     */
+    async _ResolveBranch(branch_type, branch) {
+        if (branch_type === 'branches') {
+            return branch || await this._GetDefaultBranch();
+        }
+        if (branch_type === 'tags') {
+            // 指定了 tag 时直接使用；未指定（列举 tags）时用默认分支占位
+            return branch || await this._GetDefaultBranch();
+        }
+        if (!branch) {
+            return await this._GetDefaultBranch();
+        }
+        if (branch_type === 'master') {
+            if (await this._RemoteBranchExists(branch)) {
+                return branch;
+            }
+            const defaultBranch = await this._GetDefaultBranch();
+            // 兼容旧链接中的 /master 与 /main：仓库中不存在时回退到默认分支
+            if ((branch === 'main' || branch === 'master') && defaultBranch && defaultBranch !== branch
+                && await this._RemoteBranchExists(defaultBranch)) {
+                MyLog.Warn(`branch ${branch} not found, fallback to default branch ${defaultBranch}`);
+                return defaultBranch;
+            }
+        }
+        return branch;
+    }
+
+    /**
+     * 切换并更新到指定分支/tag
+     * 显式区分分支与 tag，避免同名时 git checkout 解析到错误的引用
+     */
+    async _CheckoutBranch(branch_type, branch) {
+        if (branch_type == 'tags') {
+            // 使用完整引用，避免同名本地分支干扰
+            await this._GetGitCommandResult(`checkout refs/tags/${branch}`);
+        } else {
+            if (await this._LocalBranchExists(branch)) {
+                await this._GetGitCommandResult(`checkout ${branch}`);
+            } else {
+                // 从远端分支创建本地分支，避免同名 tag 被优先检出
+                await this._GetGitCommandResult(`checkout -b ${branch} origin/${branch}`);
+            }
+            await this._GetGitCommandResult(`rebase origin/${branch}`);
+        }
     }
 
     /**
@@ -192,15 +301,13 @@ class GitCommandApi {
      * 同一个分支，只有距离上次更新时间大于指定分钟时才进行更新
      * @param {*} branch    分支信息
      * @param {*} filePath  文件路径
+     * @returns {Promise<string>} 实际使用的分支名
      */
     async _CloneOrUpdateRepo(branch_type, branch, filePath, force = false) {
-        if(branch == ''){
-            branch = 'master';
-        }
         MyFile.MkDir(this.cache_dir);
+        const isTagsList = branch_type === 'tags' && !branch;
         const lastUpdateFile = path.join(this.repo_path, '--repo-viewer-last-update.info');
         let shouldFetch = true;
-        let shouldCheckout = true;
 
         const lastBrFile = path.join(this.repo_path, `--repo-viewer-last-branch.info`);
 
@@ -218,20 +325,9 @@ class GitCommandApi {
             }
         }
 
-        if (fs.existsSync(lastBrFile)) {
-            const lastBrContent = fs.readFileSync(lastBrFile, 'utf-8');
-            if (lastBrContent === branch && !shouldFetch) {
-                shouldCheckout = false;
-                if (!this._cache_status.br_name){
-                    this._cache_status.br_name = lastBrContent;
-                }
-            }
-        }
-
         // 强制刷新时，确保重新拉取并切换
         if (force) {
             shouldFetch = true;
-            shouldCheckout = true;
         }
 
         if (!fs.existsSync(this.repo_path)) {
@@ -243,87 +339,125 @@ class GitCommandApi {
             var up_time = new Date().toISOString(); // ISO 8601格式，带有时区（以Z结尾，表示UTC时间）
             fs.writeFileSync(lastUpdateFile, up_time);
             this._cache_status.up_time = new Date().toISOString();
-            fs.writeFileSync(lastBrFile, branch);
+            // 克隆后当前检出的即默认分支（main 或 master）
+            branch = await this._ResolveBranch(branch_type, branch);
+            // 列举 tags 时解析出的只是默认分支占位，按普通分支处理，不能当作 tag 检出
+            const checkoutType = isTagsList ? 'master' : branch_type;
+            const currentBranch = await this._GetCurrentBranch();
+            // tag 需要检出到 tag 引用；同名分支也不能视为已在目标引用上
+            const onTargetBranch = checkoutType !== 'tags' && !!currentBranch && currentBranch === branch;
+            if (branch && !onTargetBranch) {
+                await this._CheckoutBranch(checkoutType, branch);
+            }
+            fs.writeFileSync(lastBrFile, `${checkoutType}:${branch}`);
             this._cache_status.br_name = branch;
 
             // 生成 目录名.info 文件, 记录git仓库地址
             fs.writeFileSync(this.repo_path + '.info', this.repo_url);
 
             this.submodule_path_dict = await this._GetSubmodulePath();
-        } else {
-            // 进入到仓库根目录
-            process.chdir(this.repo_path);
+            return branch;
+        }
 
-            if (shouldFetch) {
-                if (branch_type == 'tags') {
-                    await this._GetGitCommandResult(`fetch origin -q --prune --tags`);
-                } else {
-                    await this._GetGitCommandResult(`fetch origin -q --prune`);
-                }
-                var up_time = new Date().toISOString();
-                fs.writeFileSync(lastUpdateFile, up_time);
-                this._cache_status.up_time = up_time;
+        // 进入到仓库根目录
+        process.chdir(this.repo_path);
+
+        if (shouldFetch) {
+            if (branch_type == 'tags') {
+                await this._GetGitCommandResult(`fetch origin -q --prune --tags`);
+            } else {
+                await this._GetGitCommandResult(`fetch origin -q --prune`);
             }
-            if (shouldCheckout) {
-                if (branch_type == 'tags') {
-                    await this._GetGitCommandResult(`checkout ${branch}`);
-                } else {
-                    await this._GetGitCommandResult(`checkout ${branch}`);
-                    await this._GetGitCommandResult(`rebase origin/${branch}`);
+            var up_time = new Date().toISOString();
+            fs.writeFileSync(lastUpdateFile, up_time);
+            this._cache_status.up_time = up_time;
+        }
+
+        // 拉取后再解析实际分支，确保新建的远端分支也能被识别
+        branch = await this._ResolveBranch(branch_type, branch);
+        // 列举 tags 时解析出的只是默认分支占位，按普通分支处理
+        const checkoutType = isTagsList ? 'master' : branch_type;
+
+        // 缓存键带分支类型，避免同名分支与 tag 互相误判为已检出
+        const branchKey = `${checkoutType}:${branch}`;
+        let shouldCheckout = true;
+        if (fs.existsSync(lastBrFile)) {
+            const lastBrContent = fs.readFileSync(lastBrFile, 'utf-8');
+            if (lastBrContent === branchKey && !shouldFetch && !force) {
+                shouldCheckout = false;
+                if (!this._cache_status.br_name){
+                    this._cache_status.br_name = branch;
                 }
-                fs.writeFileSync(lastBrFile, branch);
-                this._cache_status.br_name = branch;
-                this.submodule_path_dict = await this._GetSubmodulePath();
             }
+        }
+
+        if (shouldCheckout) {
+            await this._CheckoutBranch(checkoutType, branch);
+            fs.writeFileSync(lastBrFile, branchKey);
+            this._cache_status.br_name = branch;
+            this.submodule_path_dict = await this._GetSubmodulePath();
         }
 
         if (this.submodule_path_dict === null) {
             MyLog.Debug('init submodule_path_dict');
             this.submodule_path_dict = await this._GetSubmodulePath();
         }
+        return branch;
     }
 
     /**
      * 解析url中的分支信息及分支之后的文件路径
+     * 支持默认主线分支（main/master 等，URL 形如 repo.git/main/path）
+     * 以及 branches/<分支>/<路径>、tags/<tag>/<路径>
      * @param {*} url 
      * @returns 返回一个元祖，第一个元素是分支类型、第二个元素是分支信息，第三个元素是文件路径
      */
     _ExtractBranchFromUrl(url) {
-        url = url.replace(/\/$/, ''); // 去除末尾的/
-        // url中包含分支、文件路径的完整信息
-        var branchMatch = url.match(/\/(master|branches\/[^\/]+|tags\/[^\/]+)\/(.*)/);
-        if (branchMatch) {
-            const branchType = branchMatch[1].startsWith('branches/') ? 'branches' : branchMatch[1].startsWith('tags/') ? 'tags' : 'master';
-            // 如果为分支或tag，需要去除branches/或tags/前缀
-            const branchName = branchType === 'master' ? 'master' : branchMatch[1].replace(/branches\//, '').replace(/tags\//, '');
-            return [branchType, branchName, branchMatch[2]];
+        url = String(url || '').replace(/\/$/, ''); // 去除末尾的/
+        const marker = '.git/';
+        const markerIndex = url.indexOf(marker);
+        if (markerIndex === -1) {
+            // 仅仓库根地址（...repo.git），未指定分支
+            if (url.endsWith('.git')) {
+                return ['master', '', ''];
+            }
+            // 兼容非标准地址，回退旧的解析逻辑
+            var branchMatch = url.match(/\/(master|main|branches\/[^\/]+|tags\/[^\/]+)\/(.*)/);
+            if (branchMatch) {
+                const branchType = branchMatch[1].startsWith('branches/') ? 'branches' : branchMatch[1].startsWith('tags/') ? 'tags' : 'master';
+                const branchName = branchType === 'master' ? branchMatch[1] : branchMatch[1].replace(/branches\//, '').replace(/tags\//, '');
+                return [branchType, branchName, branchMatch[2]];
+            }
+            return ['master', '', ''];
         }
-        // url中包含分支名
-        var branchMatch = url.match(/\/(master|branches\/[^\/]+|tags\/[^\/]+)/);
-        if (branchMatch) {
-            const branchType = branchMatch[1].startsWith('branches/') ? 'branches' : branchMatch[1].startsWith('tags/') ? 'tags' : 'master';
-            // 如果为分支或tag，需要去除branches/或tags/前缀
-            const branchName = branchType === 'master' ? 'master' : branchMatch[1].replace(/branches\//, '').replace(/tags\//, '');
-            return [branchType, branchName, ''];
-        }else {
-            // url中不包含分支名
-            const parts = url.split('/');
-            const branchType = parts[parts.length - 1] === 'branches' ? 'branches' : parts[parts.length - 1] === 'tags' ? 'tags' : 'master';
-            const branchName = branchType === 'master' ? 'master' : '';
-            return [branchType, branchName, ''];
+
+        const rest = url.substring(markerIndex + marker.length);
+        const parts = rest.split('/');
+        const first = parts[0] || '';
+        if (first === 'branches' || first === 'tags') {
+            const branchName = parts.length > 1 ? parts[1] : '';
+            const filePath = parts.slice(2).join('/');
+            return [first, branchName, filePath];
         }
+        // 默认主线分支位于仓库根后的第一段（如 main / master / trunk 等）
+        const branchName = first;
+        const filePath = parts.slice(1).join('/');
+        return ['master', branchName, filePath];
     }
 
     /**
      * 获取所有分支名
-     * @returns 返回所有分支名，不包含origin/HEAD、origin/master
+     * @returns 返回所有分支名，不包含 origin/HEAD 及默认分支
      */
     async _GetBranches() {
         let res = await this._GetGitCommandResult(`branch -r`);
-        // 返回的分支名需要去除 origin/HEAD、origin/master 对应行，然后去除前缀 origin/
-        res = res.replace(/origin\/HEAD\s+.*\n/, '');
-        res = res.replace(/origin\/master\n/, '');
-        return res.split('\n').filter(branch => branch.trim()).map(branch => branch.trim().replace('origin/', ''));
+        const defaultBranch = await this._GetDefaultBranch();
+        // 返回的分支名需要去除 origin/HEAD、默认分支对应行，然后去除前缀 origin/
+        return String(res).split(/\r?\n/)
+            .map(line => line.trim())
+            .filter(line => line && !/^origin\/HEAD(\s|$)/.test(line) && line.indexOf('->') === -1)
+            .map(line => line.replace(/^origin\//, ''))
+            .filter(branch => branch && branch !== defaultBranch);
     }
 
     async _GetTags() {
@@ -500,12 +634,8 @@ class GitCommandApi {
 
         // 如果repo_url仅包含仓库地址（以.git结尾），返回初始目录结构
         if (repo_url.endsWith('.git')) {
-            // 强制更新时，检测默认分支并使用统一逻辑拉取+切换
-            var defaultBranch = 'master';
-            if (force) {
-                defaultBranch = await this._GetDefaultBranch();
-                await this._CloneOrUpdateRepo('master', defaultBranch, '', true);
-            }
+            // 先确保仓库已就绪并解析实际默认分支（main/master 等），再返回默认主线节点
+            var defaultBranch = await this._CloneOrUpdateRepo('master', '', '', force);
             return {
                 url: repo_url,
                 base: base,
@@ -523,12 +653,13 @@ class GitCommandApi {
         }
 
         // 解析url中的分支信息及分支后的文件路径
-        const [branchType, branch, filePath] = this._ExtractBranchFromUrl(repo_url);
+        let [branchType, branch, filePath] = this._ExtractBranchFromUrl(repo_url);
+        const requestedBranch = branch;
         MyLog.Info(`url: ${repo_url}, branchType: ${branchType}, branch: ${branch}, filePath: ${filePath}`);
-        await this._CloneOrUpdateRepo(branchType, branch, filePath, force);
+        branch = await this._CloneOrUpdateRepo(branchType, branch, filePath, force) || branch;
 
         // 如果url中指定的是branches但未指定具体分支，则返回所有分支目录
-        if (branchType === 'branches' && branch === '') {
+        if (branchType === 'branches' && requestedBranch === '') {
             const branches = await this._GetBranches();
             // 获取每个分支的日期（限制并发，避免分支较多时启动过多 git 进程）
             const branchesWithDates = await this._RunWithConcurrency(branches, FILE_INFO_CONCURRENCY, async branch => {
@@ -553,7 +684,7 @@ class GitCommandApi {
         }
 
         // 如果url中指定的是tags但未指定具体tag，则返回所有tag目录
-        if (branchType === 'tags' && branch === '') {
+        if (branchType === 'tags' && requestedBranch === '') {
             const tags = await this._GetTags();
             return {
                 url: repo_url,
@@ -567,7 +698,9 @@ class GitCommandApi {
         }
 
         // 获取具体分支、文件路径的目录树
-        const tree = await this._GetTree(branch, filePath);
+        // 显式使用完整引用，避免分支与 tag 同名时解析到错误引用
+        const treeRef = branchType === 'tags' ? `refs/tags/${branch}` : `refs/heads/${branch}`;
+        const tree = await this._GetTree(treeRef, filePath);
         tree.url = repo_url;
         tree.base = base;
         tree.path = path_without_repo;
@@ -650,8 +783,8 @@ class GitCommandApi {
      * copy_from: 复制自哪个版本路径
      */
     async GetRepoLog(repo_url, start_rev = null, end_rev = null, force = false) {
-        const [branchType, branch, filePath] = this._ExtractBranchFromUrl(repo_url);
-        await this._CloneOrUpdateRepo(branchType, branch, filePath, force);
+        const [branchType, extractBranch, filePath] = this._ExtractBranchFromUrl(repo_url);
+        let branch = await this._CloneOrUpdateRepo(branchType, extractBranch, filePath, force) || extractBranch;
         MyLog.Info('get log of: ' + repo_url);
         let range = "";
         let only_self = '';
@@ -666,16 +799,16 @@ class GitCommandApi {
             // use end_rev^ as the starting point for git log -n 50
             gitLogTarget = `${end_rev}~1`;
         } else {
-            // 如果为分支，则增加与master的比较参数
+            // 如果为分支，则增加与默认分支（main/master 等）的比较参数
             if (branchType == 'branches') {
-                var parent_branch = 'master';
+                var parent_branch = await this._GetDefaultBranch();
                 // 如果分支名包含_rf_, 则 parent_branch为分支名去掉_rf_后的部分, 需要确认分支parent_branch是否存在
                 if (branch.includes('_rf_')) {
-                    parent_branch = branch.split('_rf_')[0];
-                    // 如果parent_branch不存在，则设置为master
+                    const rfParent = branch.split('_rf_')[0];
+                    // 如果parent_branch不存在，则保持为默认分支
                     const branches = await this._GetBranches();
-                    if (!branches.includes(parent_branch)) {
-                        parent_branch = 'master';
+                    if (branches.includes(rfParent)) {
+                        parent_branch = rfParent;
                     }
                 }
                 range = `origin/${parent_branch}..origin/${branch}`;
@@ -717,8 +850,8 @@ class GitCommandApi {
      * @returns {Object} key为提交hash，value为文件列表
      */
     async GetCommitFiles(repo_url, revisions) {
-        const [branchType, branch, filePath] = this._ExtractBranchFromUrl(repo_url);
-        await this._CloneOrUpdateRepo(branchType, branch, filePath);
+        const [branchType, extractBranch, filePath] = this._ExtractBranchFromUrl(repo_url);
+        const branch = await this._CloneOrUpdateRepo(branchType, extractBranch, filePath) || extractBranch;
         if(!Array.isArray(revisions)){
             revisions = revisions ? [revisions] : [];
         }
@@ -977,14 +1110,11 @@ CommitID(${tag}): ${commit || '(未知)'}
      */
     async GetBranchList(selUrl){
         if(!fs.existsSync(this.repo_path)){
-            await this._CloneOrUpdateRepo('master', 'master', '');
+            await this._CloneOrUpdateRepo('master', '', '');
         }
         // 当前分支：本地工作副本 HEAD 即当前树上展示的分支
-        let baseBranchName = 'master';
-        try {
-            const head = (await this._GetGitCommandResult(`rev-parse --abbrev-ref HEAD`, this.repo_path, false)).trim();
-            if(head && head !== 'HEAD'){ baseBranchName = head; }
-        } catch(e) {}
+        let baseBranchName = await this._GetCurrentBranch();
+        if(!baseBranchName){ baseBranchName = await this._GetDefaultBranch(); }
 
         // 所有远端分支（去除 origin/HEAD 及 origin/xxx -> 解析行）
         let res = '';
@@ -1033,7 +1163,7 @@ CommitID(${tag}): ${commit || '(未知)'}
      */
     async CompareBranches(baseRoot, targetRoot, compareMode = 'base'){
         if(!fs.existsSync(this.repo_path)){
-            await this._CloneOrUpdateRepo('master', 'master', '');
+            await this._CloneOrUpdateRepo('master', '', '');
         }
         // 目标分支(如main)作为"源"/基线，当前分支作为"新"
         // compareMode: 'base'=与目标分支拉分支时的merge-base提交比对(默认); 'latest'=与目标分支最新版比对
@@ -1123,7 +1253,7 @@ CommitID(${tag}): ${commit || '(未知)'}
      */
     async GetBranchFileDiff(baseUrl, targetUrl){
         if(!fs.existsSync(this.repo_path)){
-            await this._CloneOrUpdateRepo('master', 'master', '');
+            await this._CloneOrUpdateRepo('master', '', '');
         }
         let pre = '', new_content = '';
         if(baseUrl){
@@ -1206,11 +1336,12 @@ CommitID(${tag}): ${commit || '(未知)'}
      * @returns {Promise<{matched: array}>}
      */
     async SearchFiles(searchUrl, pattern) {
-        const [branchType, branch, filePath] = this._ExtractBranchFromUrl(searchUrl);
-        const br = branch || 'master';
-        await this._CloneOrUpdateRepo(branchType, br, filePath);
+        const [branchType, extractBranch, filePath] = this._ExtractBranchFromUrl(searchUrl);
+        const br = await this._CloneOrUpdateRepo(branchType, extractBranch, filePath) || extractBranch;
+        // 显式使用完整引用，避免分支与 tag 同名时解析到错误引用
+        const brRef = branchType === 'tags' ? `refs/tags/${br}` : `refs/heads/${br}`;
 
-        return RepoSearch.SearchInGit(this, br, filePath, pattern);
+        return RepoSearch.SearchInGit(this, brRef, filePath, pattern);
     }
 }
 

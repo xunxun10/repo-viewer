@@ -60,11 +60,11 @@ function ShowLogDialog(v, path){
     </tr></thead>`
     html += '<tbody id="log-item-tbody">';
     if(Array.isArray(v) && v.length === 0){
-        // 无提交记录：区分 git 分支相对 master 无差异的情况，给出明确提示而非空白面板
+        // 无提交记录：区分 git 分支相对默认分支（main/master）无差异的情况，给出明确提示而非空白面板
         var _sel_path = _log_dialog_path || '';
         var _empty_tip = '未获取到提交记录';
         if(_sel_path.indexOf('.git/branches/') !== -1){
-            _empty_tip = '该分支相对于 master 没有独立提交（分支与 master 可能指向同一提交），因此没有可展示的提交记录。';
+            _empty_tip = '该分支相对于默认分支（main/master）没有独立提交（分支与默认分支可能指向同一提交），因此没有可展示的提交记录。';
         }
         html += `<tr class='log-empty-tip'><td colspan='4'>${_empty_tip}</td></tr>`;
     }else{

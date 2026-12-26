@@ -178,10 +178,22 @@ function _GetSelPath(node = null){
     return path;
 }
 
-// 根据url获取分支名，分支名为branches或者tags下的文件夹名或者master或者trunk
+// 根据url获取分支名，分支名为branches或者tags下的文件夹名，或git默认主线分支（main/master等），或svn的trunk
 function _GetBrName(repo_file_url){
     // 分解URL路径部分
     var parts = repo_file_url.split('/');
+
+    // git 地址：分支位于 .git/ 之后的第一段（branches/tags 下取第二段）
+    var gitIdx = repo_file_url.indexOf('.git/');
+    if(gitIdx !== -1){
+        var rest = repo_file_url.substring(gitIdx + 5).split('/');
+        if(rest[0] === 'branches' || rest[0] === 'tags'){
+            return rest[1] || '';
+        }
+        if(rest[0]){
+            return rest[0];
+        }
+    }
     
     // 查找branches或tags的位置
     var branchesIndex = parts.indexOf('branches');
@@ -200,6 +212,9 @@ function _GetBrName(repo_file_url){
     // 检查是否有trunk
     if(parts.includes('trunk')) {
         return 'trunk';
+    }
+    if(parts.includes('main')) {
+        return 'main';
     }
     
     return 'master'; // 默认分支名
